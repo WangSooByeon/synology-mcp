@@ -16,7 +16,7 @@ Claude나 Gemini가 **네이버 블로그·쇼핑·웹을 직접 검색하고 �
 | 유튜브 | `youtube_search` | 유튜브 영상 검색 (리뷰 영상 찾기) |
 | | `youtube_transcript` | 영상 자막을 타임스탬프와 함께 가져와 요약할 수 있게 해 줌 |
 | 메모리 | `memory_save` / `memory_search` / `memory_delete` | 취향·결론·메모를 NAS에 저장하고 다음 검색 때 참고. 검색 기록은 자동 저장. Claude·Gemini가 같은 기억을 공유 |
-| 최저가 추적 | `price_watch_add` / `price_watch_list` / `price_history` / `price_watch_remove` | 상품 등록 → NAS가 몇 시간마다 네이버 쇼핑 최저가 확인 → 내려가면 폰으로 알림 |
+| 최저가 추적 | `shop_search` / `product_price` / `price_watch_add` / `price_watch_list` / `price_history` / `price_watch_remove` | 상품 등록 → NAS가 몇 시간마다 최저가 확인(네이버 쇼핑 → 막히면 다나와) → 내려가면 폰으로 알림. 상품 페이지 주소(다나와·11번가·G마켓·스마트스토어 등)를 주면 그 가격을 직접 추적 |
 | NAS 파일 | `nas_find_files` / `nas_list_folder` / `nas_read_file` / `nas_save_note` | 연결한 공유 폴더에서 파일 찾기·읽기, 리서치 결과를 NAS에 저장 |
 | NAS 상태 | `nas_status` | CPU·메모리, 볼륨 용량, 디스크 온도·SMART |
 | 사진 정리 | `photo_organize_plan` / `photo_find_duplicates` / `photo_apply` / `photo_undo` | 촬영일별 폴더 정리, 날짜형 이름 바꾸기, 똑같은 사진 찾기. **항상 계획을 먼저 보여주고 승인 후 실행**, 되돌리기 가능, 삭제 없음 |

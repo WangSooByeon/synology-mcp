@@ -6,7 +6,7 @@ import asyncio
 import logging
 from urllib.parse import urlparse
 
-from . import extract, naver, websearch
+from . import extract, naver, shopping, websearch
 from .config import settings
 from .text import truncate
 
@@ -46,7 +46,7 @@ async def gather(
         "web": _safe(websearch.search(query, 10), "웹 검색", errors),
     }
     if mode == "product":
-        tasks["shop"] = _safe(naver.search("shop", query, 15), "네이버 쇼핑 검색", errors)
+        tasks["shop"] = _safe(shopping.search(query, 15), "쇼핑 가격 검색", errors)
         tasks["cafe"] = _safe(naver.search("cafe", query, 10), "네이버 카페 검색", errors)
     else:
         tasks["news"] = _safe(naver.search("news", query, 5), "네이버 뉴스 검색", errors)

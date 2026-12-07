@@ -18,7 +18,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp_types import ToolAnnotations
 
 from . import extract, naver, websearch
-from . import comments, dsm, gemini, geocode, memory, nasfiles, photos, pricewatch, traccar, users, youtube
+from . import comments, dsm, gemini, shopping, geocode, memory, nasfiles, photos, pricewatch, traccar, users, youtube
 from . import research as rs
 from .config import settings
 from .text import truncate
@@ -176,8 +176,8 @@ async def naver_api_check() -> str:
     else:
         out.append("⚠️ 검색 API 키가 없어 블로그·웹·뉴스·카페는 브라우저로 대신 검색해요 (조금 느림). 지식iN은 안 돼요.")
     try:
-        items = await naver.search("shop", "무선 마우스", 3)
-        out.append(f"✅ 쇼핑 검색(최저가 추적): 정상 ({len(items)}건)")
+        items = await shopping.search("무선 마우스", 3)
+        out.append(f"✅ 쇼핑 가격 검색(최저가 추적): 정상 ({items[0]['source']}, {len(items)}건)")
     except Exception as e:  # noqa: BLE001
         out.append(f"❌ 쇼핑 검색(최저가 추적): {naver.explain_api_error(e) if hasattr(e, 'response') else e}")
     return "\n".join(out)
@@ -307,13 +307,15 @@ async def memory_delete(memory_id: int) -> str:
 @mcp.tool()
 @needs("price")
 async def price_watch_add(query: str, target_price: int = 0, product_id: str = "") -> str:
-    """상품 가격 추적을 시작합니다. NAS가 정해진 주기마다 네이버 쇼핑 최저가를 확인하고,
+    """상품 가격 추적을 시작합니다. NAS가 정해진 주기마다 가격을 확인하고,
     추적 이후 최저가가 되거나 목표가 이하로 내려가면 알림(텔레그램/ntfy)을 보냅니다.
+    검색어를 주면 네이버 쇼핑 → 다나와 최저가 순서로 찾고, 상품 페이지 주소(다나와·11번가·G마켓·스마트스토어 등)를
+    주면 그 페이지의 가격을 직접 추적합니다. 검색이 막히면 사용자에게 상품 주소를 달라고 하세요.
 
     Args:
-        query: 상품 검색어 (모델명까지 구체적으로, 예: "로보락 S8 MaxV Ultra")
+        query: 상품 검색어 (모델명까지 구체적으로, 예: "로보락 S8 MaxV Ultra") 또는 상품 페이지 주소
         target_price: 이 가격(원) 이하가 되면 알림. 0이면 최저가 갱신 때마다 알림
-        product_id: naver_search(kind='shop') 결과의 상품 ID를 알면 정확히 그 상품만 추적
+        product_id: shop_search 결과의 상품 ID를 알면 정확히 그 상품만 추적
     """
     try:
         r = await pricewatch.add(query, target_price or None, product_id)
@@ -321,6 +323,41 @@ async def price_watch_add(query: str, target_price: int = 0, product_id: str = "
         return f"❌ {e}"
     note = "" if notify_configured() else "\n(알림 설정이 없어서 가격은 기록만 돼요. README의 '알림 설정' 참고)"
     return f"추적 시작 #{r['id']}: {r['title']}\n지금 {r['price']:,}원 ({r.get('mall', '')})\n{r['url']}{note}"
+
+
+@mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
+@needs("price")
+async def shop_search(query: str, count: int = 10) -> str:
+    """상품 가격 비교 검색 (네이버 쇼핑이 막히면 다나와 최저가). 가격 추적 전에 상품을 고를 때 쓰세요.
+
+    Args:
+        query: 상품 검색어 (모델명까지)
+        count: 결과 수 (최대 30)
+    """
+    try:
+        items = await shopping.search(query, max(1, min(count, 30)))
+    except shopping.ShopError as e:
+        return f"❌ 가격 검색 실패: {e}\n상품 페이지 주소를 주면 product_price 로 직접 읽을 수 있어요."
+    lines = [f"# 가격 검색: {query} ({items[0]['source']})", ""]
+    for i, it in enumerate(items, 1):
+        price = f"{it['price']:,}원" if it.get("price") else "-"
+        lines.append(f"{i}. [{it['title']}]({it['url']}) | {price} | {it.get('mall', '')} | ID {it.get('product_id', '')}")
+    return "\n".join(lines)
+
+
+@mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
+@needs("price")
+async def product_price(url: str) -> str:
+    """상품 페이지 주소에서 지금 가격을 읽습니다 (다나와, 11번가, G마켓, 스마트스토어, 쿠팡 등. 막힌 곳은 실패할 수 있음).
+
+    Args:
+        url: 상품 페이지 주소
+    """
+    try:
+        info = await shopping.product_price(url)
+    except shopping.ShopError as e:
+        return f"❌ {e}"
+    return f"{info['title']}\n{info['price']:,}원 ({info['mall']})\n{info['url']}"
 
 
 def notify_configured() -> bool:

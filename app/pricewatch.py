@@ -1,4 +1,4 @@
-"""최저가 추적: 네이버 쇼핑 API로 주기적으로 가격을 확인하고, 내려가면 알림."""
+"""최저가 추적: 네이버 쇼핑 → 다나와 검색, 또는 상품 주소의 가격을 주기적으로 확인하고, 내려가면 알림."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import datetime as dt
 import logging
 import time
 
-from . import db, naver, notify
+from . import db, notify, shopping
 from .config import settings
 from .users import me
 
@@ -29,12 +29,36 @@ def _match(items: list[dict], product_id: str, query: str) -> dict | None:
     return min(ok, key=lambda i: i["price"]) if ok else None
 
 
+URL_MODE = "url"
+
+
+def is_url_watch(w: dict) -> bool:
+    return w.get("product_id") == URL_MODE or str(w.get("query", "")).startswith(("http://", "https://"))
+
+
+async def _lookup(query: str, product_id: str) -> dict | None:
+    if product_id == URL_MODE or query.startswith(("http://", "https://")):
+        try:
+            info = await shopping.product_price(query)
+        except shopping.ShopError as e:
+            raise PriceError(str(e)) from e
+        return {"title": info["title"], "price": info["price"], "url": info["url"], "mall": info["mall"],
+                "product_id": URL_MODE}
+    try:
+        items = await shopping.search(query, 40)
+    except shopping.ShopError as e:
+        raise PriceError(f"가격 검색이 모두 실패했어요 ({e}). 상품 페이지 주소로 추적해 보세요.") from e
+    return _match(items, product_id, query)
+
+
 async def add(query: str, target_price: int | None = None, product_id: str = "", user: str | None = None) -> dict:
     user = user or me().name
-    items = await naver.search("shop", query, 40, "sim")
-    hit = _match(items, product_id, query)
+    query = query.strip()
+    if query.startswith(("http://", "https://")):
+        product_id = URL_MODE
+    hit = await _lookup(query, product_id)
     if not hit:
-        raise PriceError("검색 결과에서 상품을 못 찾았어요. 검색어를 조금 더 구체적으로 써 주세요.")
+        raise PriceError("검색 결과에서 상품을 못 찾았어요. 검색어를 조금 더 구체적으로 쓰거나 상품 주소를 주세요.")
     now = time.time()
     c = db.conn()
     cur = c.execute(
@@ -91,8 +115,7 @@ def should_alert(w: dict, new_price: int) -> str | None:
 
 
 async def check_one(w: dict) -> dict:
-    items = await naver.search("shop", w["query"], 40, "sim")
-    hit = _match(items, w["product_id"], w["query"])
+    hit = await _lookup(w["query"], w["product_id"] or "")
     now = time.time()
     if not hit:
         db.conn().execute("UPDATE price_watches SET last_checked=? WHERE id=?", (now, w["id"]))
