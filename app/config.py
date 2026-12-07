@@ -73,6 +73,10 @@ class Settings:
     traccar_token: str = field(default_factory=lambda: os.environ.get("TRACCAR_TOKEN", "").strip())
     # 좌표 → 장소 이름 (국내). https://developers.kakao.com 에서 REST API 키 (무료)
     kakao_rest_key: str = field(default_factory=lambda: os.environ.get("KAKAO_REST_KEY", "").strip())
+    # ---- Gemini (두 번째 의견) ---- https://aistudio.google.com/apikey
+    gemini_api_key: str = field(default_factory=lambda: os.environ.get("GEMINI_API_KEY", "").strip())
+    # auto = 그때그때 최신 flash 모델, pro = 최신 pro 모델, 또는 모델 이름 직접
+    gemini_model: str = field(default_factory=lambda: os.environ.get("GEMINI_MODEL", "auto").strip())
     timezone: str = field(default_factory=lambda: os.environ.get("TZ", "Asia/Seoul"))
 
     # ---- NAS 상태 (DSM API) ----

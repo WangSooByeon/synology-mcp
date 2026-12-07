@@ -18,7 +18,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp_types import ToolAnnotations
 
 from . import extract, naver, websearch
-from . import comments, dsm, geocode, memory, nasfiles, photos, pricewatch, traccar, users, youtube
+from . import comments, dsm, gemini, geocode, memory, nasfiles, photos, pricewatch, traccar, users, youtube
 from . import research as rs
 from .config import settings
 from .text import truncate
@@ -484,6 +484,35 @@ async def youtube_transcript(url: str, max_chars: int = 20000) -> str:
     return head + "\n\n" + t["text"] + tail
 
 
+# ---- 제미니 --------------------------------------------------------------------
+
+
+@mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
+@needs("gemini")
+async def ask_gemini(question: str, context: str = "", use_google_search: bool = True, model: str = "") -> str:
+    """Google Gemini에게 물어보고 답을 받아옵니다. 두 번째 의견이 필요할 때, 사용자가 "제미니한테도 물어봐"라고 할 때 쓰세요.
+    받은 답을 그대로 옮기지 말고, 당신(Claude)의 답과 비교해 같은 점·다른 점·어느 쪽이 근거가 더 좋은지 정리해 주세요.
+
+    Args:
+        question: 제미니에게 할 질문 (한국어 가능)
+        context: 함께 줄 참고 자료 (검색 결과, 페이지 본문 등, 선택)
+        use_google_search: True면 제미니가 구글 검색으로 최신 정보를 찾아 출처와 함께 답함
+        model: 비우면 설정값(기본: 최신 flash). "pro"면 최신 pro 모델
+    """
+    prompt = question if not context else f"{question}\n\n[참고 자료]\n{context[:60000]}"
+    try:
+        r = await gemini.ask(prompt, system="한국어로 간결하고 정확하게 답하세요. 모르면 모른다고 하세요.",
+                             model=model, google_search=use_google_search)
+    except gemini.GeminiError as e:
+        return f"❌ {e}"
+    except Exception as e:  # noqa: BLE001
+        return f"❌ Gemini 호출 실패: {e}"
+    out = f"## Gemini 답변 ({r['model']})\n\n{r['text'] or '(빈 답변)'}"
+    if r["sources"]:
+        out += "\n\n출처:\n" + "\n".join(f"- [{s['title'] or s['url']}]({s['url']})" for s in r["sources"][:10])
+    return out
+
+
 # ---- 사진 정리 ----------------------------------------------------------------
 
 
@@ -815,6 +844,7 @@ async def user_add(
     allow_nas_status: bool = False,
     allow_photos: bool = False,
     allow_comments: bool = False,
+    allow_gemini: bool = False,
     allow_location_devices: list[str] | None = None,
     ntfy_url: str = "",
 ) -> str:
@@ -829,12 +859,13 @@ async def user_add(
         allow_nas_status: NAS 상태 보기 허용
         allow_photos: 사진 정리(파일 이동) 허용
         allow_comments: 주인 네이버 계정으로 댓글 달기 허용
+        allow_gemini: 주인 Gemini API 키로 제미니에게 물어보기 허용
         allow_location_devices: 위치 기록에서 이 사람이 볼 수 있는 Traccar 기기 이름 목록 (보통 본인 휴대폰 하나)
         ntfy_url: 이 사람의 가격 알림용 ntfy 주소 (선택)
     """
     perms = list(users.DEFAULT_PERMS)
     for flag, p in ((allow_nas_files, "nas_files"), (allow_nas_status, "nas_status"), (allow_photos, "photos"),
-                    (allow_comments, "comments")):
+                    (allow_comments, "comments"), (allow_gemini, "gemini")):
         if flag:
             perms.append(p)
     if allow_location_devices:
@@ -921,7 +952,7 @@ if OAUTH:
 
 @mcp.custom_route("/health", methods=["GET"])
 async def health(_: Request):
-    return JSONResponse({"ok": True, "naver_api": settings.has_naver_api})
+    return JSONResponse({"ok": True, "naver_api": settings.has_naver_api, "gemini": bool(settings.gemini_api_key)})
 
 
 class SecretPathAuth:

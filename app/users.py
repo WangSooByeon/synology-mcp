@@ -34,6 +34,7 @@ PERMS = {
     "photos": "NAS 사진 정리 (파일 이동)",
     "comments": "주인 네이버 계정으로 댓글 달기",
     "naver_login": "주인 네이버 로그인으로 페이지 읽기 (웹소설 등)",
+    "gemini": "주인 API 키로 제미니에게 물어보기",
     "location": "위치 기록(Traccar) 보기 — 허용된 기기만",
     "admin": "사용자 추가/삭제",
 }
