@@ -17,6 +17,11 @@ def _int(name: str, default: int) -> int:
 class Settings:
     # MCP 접속 비밀 키. 설정하면 /mcp/<키> 경로 또는 Authorization: Bearer <키> 로만 접속 가능.
     auth_token: str = field(default_factory=lambda: os.environ.get("MCP_AUTH_TOKEN", "").strip())
+    # 주인 로그인 (OAuth 로그인 화면용)
+    owner_id: str = field(default_factory=lambda: os.environ.get("OWNER_ID", "admin").strip())
+    owner_password: str = field(default_factory=lambda: os.environ.get("OWNER_PASSWORD", ""))
+    # 사용자에게 알려줄 외부 주소 (예: https://arari.synology.me:8443)
+    public_url: str = field(default_factory=lambda: os.environ.get("PUBLIC_URL", "").strip().rstrip("/"))
     host: str = field(default_factory=lambda: os.environ.get("MCP_HOST", "0.0.0.0"))
     port: int = field(default_factory=lambda: _int("MCP_PORT", 8000))
     transport: str = field(default_factory=lambda: os.environ.get("MCP_TRANSPORT", "http"))

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import hmac
 from contextlib import asynccontextmanager
 import logging
@@ -16,7 +17,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp_types import ToolAnnotations
 
 from . import extract, naver, websearch
-from . import comments, dsm, memory, nasfiles, photos, pricewatch, youtube
+from . import comments, dsm, memory, nasfiles, photos, pricewatch, users, youtube
 from . import research as rs
 from .config import settings
 from .text import truncate
@@ -24,16 +25,55 @@ from .text import truncate
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("naver-mcp")
 
+OAUTH = bool(settings.public_url and settings.owner_password)
+
+_auth_kwargs: dict = {}
+if OAUTH:
+    from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
+
+    from .oauth import provider as _provider
+
+    _auth_kwargs = dict(
+        auth_server_provider=_provider,
+        auth=AuthSettings(
+            issuer_url=settings.public_url,
+            resource_server_url=f"{settings.public_url}/mcp",
+            validate_token_resource=False,
+            client_registration_options=ClientRegistrationOptions(enabled=True),
+            revocation_options=RevocationOptions(enabled=True),
+        ),
+    )
+
 mcp = MCPServer(
     name="naver-research",
     title="네이버·웹 리서치",
-    version="0.1.0",
+    version="0.2.0",
     instructions=(
         "한국어 상품/정보 리서치용 도구입니다. 제품 추천·비교·후기 질문에는 research(mode='product')를, "
         "일반 정보 질문에는 research(mode='general')를 먼저 쓰세요. 결과의 [번호]로 출처를 달고, "
-        "협찬 표시 글은 신뢰도를 낮게 보세요. 특정 글을 더 자세히 보려면 read_page를 쓰세요."
+        "협찬 표시 글은 신뢰도를 낮게 보세요. 특정 글을 더 자세히 보려면 read_page를 쓰세요. "
+        "사용자가 취향이나 조건을 말하면 memory_save(kind='preference')로 기억해 두세요. "
+        "여러 사람이 각자 로그인해서 쓰는 서버이고, 기억과 가격 추적은 사람마다 따로입니다."
     ),
+    **_auth_kwargs,
 )
+
+
+def needs(perm: str):
+    """권한이 없으면 도구를 실행하지 않고 안내 문구를 돌려준다."""
+
+    def deco(fn):
+        @functools.wraps(fn)
+        async def wrapper(*a, **kw):
+            try:
+                users.require(perm)
+            except PermissionError as e:
+                return f"🔒 {e}"
+            return await fn(*a, **kw)
+
+        return wrapper
+
+    return deco
 
 
 def _remember(tool: str, query: str, top: list[dict]) -> None:
@@ -52,6 +92,7 @@ def _safe_ctx(query: str) -> str:
 
 
 @mcp.tool()
+@needs("research")
 async def research(
     query: str,
     mode: Literal["general", "product"] = "general",
@@ -78,6 +119,7 @@ async def research(
 
 
 @mcp.tool()
+@needs("research")
 async def naver_search(
     query: str,
     kind: Literal["blog", "shop", "web", "news", "cafe", "kin"] = "blog",
@@ -111,6 +153,7 @@ async def naver_search(
 
 
 @mcp.tool()
+@needs("research")
 async def web_search(query: str, count: int = 10) -> str:
     """일반 웹 검색(DuckDuckGo) 결과 목록을 가져옵니다. 해외 사이트나 공식 홈페이지를 찾을 때 쓰세요.
 
@@ -131,6 +174,7 @@ async def web_search(query: str, count: int = 10) -> str:
 
 
 @mcp.tool()
+@needs("research")
 async def read_page(url: str, max_chars: int = 8000, use_browser: bool = False) -> str:
     """웹 페이지(네이버 블로그 포함)를 열어 광고·메뉴를 뺀 본문만 가져옵니다. 협찬 표기도 알려줍니다.
 
@@ -159,6 +203,7 @@ async def read_page(url: str, max_chars: int = 8000, use_browser: bool = False) 
 
 
 @mcp.tool()
+@needs("memory")
 async def memory_save(content: str, kind: Literal["finding", "preference", "note"] = "finding", tags: str = "") -> str:
     """나중에 참고할 내용을 NAS에 기억해 둡니다. Claude/Gemini 어디서 접속해도 같이 쓰입니다.
 
@@ -177,6 +222,7 @@ async def memory_save(content: str, kind: Literal["finding", "preference", "note
 
 
 @mcp.tool()
+@needs("memory")
 async def memory_search(query: str = "", limit: int = 15) -> str:
     """예전에 저장한 기억과 검색 기록을 찾아봅니다. 새 질문을 받으면 먼저 관련 기억이 있는지 확인하세요.
 
@@ -198,6 +244,7 @@ async def memory_search(query: str = "", limit: int = 15) -> str:
 
 
 @mcp.tool()
+@needs("memory")
 async def memory_delete(memory_id: int) -> str:
     """잘못되었거나 필요 없어진 기억을 지웁니다.
 
@@ -211,6 +258,7 @@ async def memory_delete(memory_id: int) -> str:
 
 
 @mcp.tool()
+@needs("price")
 async def price_watch_add(query: str, target_price: int = 0, product_id: str = "") -> str:
     """상품 가격 추적을 시작합니다. NAS가 정해진 주기마다 네이버 쇼핑 최저가를 확인하고,
     추적 이후 최저가가 되거나 목표가 이하로 내려가면 알림(텔레그램/ntfy)을 보냅니다.
@@ -235,6 +283,7 @@ def notify_configured() -> bool:
 
 
 @mcp.tool()
+@needs("price")
 async def price_watch_list(check_now: bool = False) -> str:
     """추적 중인 상품과 현재가/최저가를 보여줍니다.
 
@@ -253,6 +302,7 @@ async def price_watch_list(check_now: bool = False) -> str:
 
 
 @mcp.tool()
+@needs("price")
 async def price_history(watch_id: int, days: int = 30) -> str:
     """추적 중인 상품의 가격 변화 기록을 보여줍니다.
 
@@ -272,6 +322,7 @@ async def price_history(watch_id: int, days: int = 30) -> str:
 
 
 @mcp.tool()
+@needs("price")
 async def price_watch_remove(watch_id: int) -> str:
     """가격 추적을 그만둡니다.
 
@@ -292,6 +343,7 @@ def _nas(fn, *a, **kw) -> str:
 
 
 @mcp.tool()
+@needs("nas_files")
 async def nas_find_files(keyword: str, folder: str = "", ext: str = "", modified_days: int = 0, limit: int = 50) -> str:
     """NAS에서 파일/폴더를 이름으로 찾습니다 (docker-compose에서 연결한 공유 폴더 안).
 
@@ -315,6 +367,7 @@ async def nas_find_files(keyword: str, folder: str = "", ext: str = "", modified
 
 
 @mcp.tool()
+@needs("nas_files")
 async def nas_list_folder(folder: str = "") -> str:
     """NAS 폴더 안의 파일 목록을 보여줍니다.
 
@@ -325,6 +378,7 @@ async def nas_list_folder(folder: str = "") -> str:
 
 
 @mcp.tool()
+@needs("nas_files")
 async def nas_read_file(path: str, max_chars: int = 20000) -> str:
     """NAS의 텍스트 파일(txt, md, csv, json 등)을 읽습니다.
 
@@ -336,6 +390,7 @@ async def nas_read_file(path: str, max_chars: int = 20000) -> str:
 
 
 @mcp.tool()
+@needs("nas_files")
 async def nas_save_note(filename: str, content: str, subfolder: str = "") -> str:
     """리서치 결과나 정리한 내용을 NAS의 MCP 폴더에 마크다운 파일로 저장합니다. 같은 이름이 있으면 덮어쓰지 않고 번호를 붙입니다.
 
@@ -354,6 +409,7 @@ async def nas_save_note(filename: str, content: str, subfolder: str = "") -> str
 
 
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
+@needs("nas_status")
 async def nas_status() -> str:
     """NAS 상태를 보여줍니다: 모델, CPU·메모리 사용률, 볼륨 용량, 디스크 온도·건강(SMART)."""
     try:
@@ -368,6 +424,7 @@ async def nas_status() -> str:
 
 
 @mcp.tool()
+@needs("research")
 async def youtube_search(query: str, count: int = 8) -> str:
     """유튜브 영상을 검색합니다 (제목, 채널, 길이, 조회수). 리뷰 영상을 찾은 뒤 youtube_transcript 로 내용을 읽으세요.
 
@@ -389,6 +446,7 @@ async def youtube_search(query: str, count: int = 8) -> str:
 
 
 @mcp.tool()
+@needs("research")
 async def youtube_transcript(url: str, max_chars: int = 20000) -> str:
     """유튜브 영상의 자막(대본)을 30초 단위 타임스탬프와 함께 가져옵니다. 이걸 읽고 핵심만 요약해 주세요.
     광고/협찬 언급, 장점·단점, 결론을 특히 챙겨서 요약하고 중요한 부분은 [분:초]를 달아 주세요.
@@ -422,6 +480,7 @@ async def _photo(fn, *a, **kw) -> str:
 
 
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
+@needs("photos")
 async def photo_organize_plan(
     folder: str = "",
     dest_folder: str = "",
@@ -448,6 +507,7 @@ async def photo_organize_plan(
 
 
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
+@needs("photos")
 async def photo_find_duplicates(folder: str = "") -> str:
     """내용이 완전히 같은 사진·동영상(바이트 단위 동일)을 찾아, 하나만 남기고 나머지를 '_중복확인' 폴더로 옮기는 '계획'을 만듭니다.
     파일은 바꾸지 않으며, 절대 지우지 않습니다. 사용자 승인 후 photo_apply 로 실행하세요.
@@ -459,6 +519,7 @@ async def photo_find_duplicates(folder: str = "") -> str:
 
 
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False))
+@needs("photos")
 async def photo_apply(plan_id: str) -> str:
     """사용자가 승인한 사진 정리 계획을 실행합니다 (파일 이동/이름 변경만, 삭제 없음). 실행 기록이 남아 photo_undo 로 되돌릴 수 있습니다.
 
@@ -478,6 +539,7 @@ async def photo_apply(plan_id: str) -> str:
 
 
 @mcp.tool()
+@needs("photos")
 async def photo_undo(plan_id: str) -> str:
     """실행한 사진 정리 계획을 되돌려 파일을 원래 자리로 옮깁니다.
 
@@ -503,6 +565,7 @@ COMMENT_GUIDE = (
 )
 
 
+@needs("comments")
 async def comment_preview(url: str, text: str) -> str:
     """네이버 블로그 글에 달 댓글 초안을 점검하고 확인 코드를 발급합니다. 실제로 게시하지는 않습니다.
 
@@ -524,6 +587,7 @@ async def comment_preview(url: str, text: str) -> str:
     )
 
 
+@needs("comments")
 async def comment_post(url: str, text: str, confirm_code: str) -> str:
     """사용자가 승인한 댓글을 네이버 블로그에 실제로 게시합니다. 한 번에 한 건만.
 
@@ -541,6 +605,7 @@ async def comment_post(url: str, text: str, confirm_code: str) -> str:
     return f"✅ 댓글을 달았어요: {r['url']}"
 
 
+@needs("comments")
 async def comment_history(days: int = 7) -> str:
     """최근 단 댓글 기록과 남은 하루 한도를 보여줍니다.
 
@@ -558,6 +623,7 @@ async def comment_history(days: int = 7) -> str:
     return "\n".join(lines)
 
 
+@needs("comments")
 async def naver_login_status() -> str:
     """저장된 네이버 로그인 쿠키가 아직 유효한지 확인합니다."""
     try:
@@ -576,38 +642,179 @@ if settings.enable_comments:
     mcp.tool(annotations=ToolAnnotations(read_only_hint=True))(naver_login_status)
 
 
+# ---- 사용자 관리 (주인/관리자만) -------------------------------------------------
+
+
+def _connect_info() -> str:
+    if OAUTH:
+        return (
+            f"연결 방법: Claude 설정 → 커넥터 → 커스텀 커넥터 추가 → 주소 {settings.public_url}/mcp 입력 → "
+            "연결 누르면 로그인 화면이 떠요. 위 아이디/비밀번호로 로그인하면 끝."
+        )
+    return "OAuth 로그인이 꺼져 있어요 (.env 에 PUBLIC_URL, OWNER_PASSWORD 설정 필요). 지금은 비밀 주소 방식만 됩니다."
+
+
+@mcp.tool()
+async def whoami() -> str:
+    """지금 접속한 사람과 쓸 수 있는 기능을 보여줍니다."""
+    try:
+        u = users.me()
+    except PermissionError as e:
+        return f"❌ {e}"
+    name = f"{settings.owner_id} (주인)" if u.name == users.OWNER else u.name
+    perms = [f"{users.PERMS[p]}" for p in users.PERMS if u.can(p)]
+    return f"접속: {name}\n쓸 수 있는 기능: " + ", ".join(perms)
+
+
+@mcp.tool()
+@needs("admin")
+async def user_add(
+    login_id: str,
+    password: str = "",
+    allow_nas_files: bool = False,
+    allow_nas_status: bool = False,
+    allow_photos: bool = False,
+    allow_comments: bool = False,
+    ntfy_url: str = "",
+) -> str:
+    """가족·친구 등 새 사용자를 추가하고 아이디/비밀번호를 발급합니다 (주인만).
+    기본으로 검색·유튜브·기억·가격 추적을 쓸 수 있고, NAS 파일/상태/사진 정리/댓글은 따로 허용해야 합니다.
+    결과의 아이디·비밀번호·연결 방법을 주인에게 그대로 보여주세요 (비밀번호는 다시 볼 수 없어요).
+
+    Args:
+        login_id: 로그인 아이디 (한글/영문/숫자, 예: "엄마", "jisu")
+        password: 비밀번호 (비우면 자동 생성, 8자 이상)
+        allow_nas_files: NAS 파일 찾기/저장 허용
+        allow_nas_status: NAS 상태 보기 허용
+        allow_photos: 사진 정리(파일 이동) 허용
+        allow_comments: 주인 네이버 계정으로 댓글 달기 허용
+        ntfy_url: 이 사람의 가격 알림용 ntfy 주소 (선택)
+    """
+    perms = list(users.DEFAULT_PERMS)
+    for flag, p in ((allow_nas_files, "nas_files"), (allow_nas_status, "nas_status"), (allow_photos, "photos"),
+                    (allow_comments, "comments")):
+        if flag:
+            perms.append(p)
+    try:
+        u, pw = users.add(login_id, perms, ntfy_url=ntfy_url, password=password)
+    except ValueError as e:
+        return f"❌ {e}"
+    return (
+        f"✅ 사용자 추가\n아이디: {u.name}\n비밀번호: {pw}\n권한: {', '.join(users.PERMS[p] for p in u.perms)}\n\n"
+        + _connect_info()
+    )
+
+
+@mcp.tool()
+@needs("admin")
+async def user_list() -> str:
+    """등록된 사용자와 권한을 보여줍니다 (주인만)."""
+    us = users.all_users()
+    lines = [f"- {settings.owner_id} (주인): 모든 기능"]
+    for u in us:
+        lines.append(f"- {u.name}: {', '.join(u.perms)}" + (" · 알림 설정됨" if (u.ntfy_url or u.telegram_chat_id) else ""))
+    return f"사용자 {len(us) + 1}명\n" + "\n".join(lines)
+
+
+@mcp.tool()
+@needs("admin")
+async def user_update(
+    login_id: str,
+    permissions: list[str] | None = None,
+    reset_password: bool = False,
+    ntfy_url: str | None = None,
+    telegram_chat_id: str | None = None,
+) -> str:
+    """사용자의 권한, 비밀번호, 알림 주소를 바꿉니다 (주인만).
+
+    Args:
+        login_id: 아이디
+        permissions: 새 권한 목록 (research, memory, price, nas_files, nas_status, photos, comments, admin 중에서)
+        reset_password: True면 새 비밀번호를 만들고 기존 로그인을 모두 끊음
+        ntfy_url: 가격 알림용 ntfy 주소
+        telegram_chat_id: 가격 알림용 텔레그램 chat id
+    """
+    pw = users.gen_password() if reset_password else None
+    try:
+        u = users.update(login_id, perms=permissions, ntfy_url=ntfy_url, telegram_chat_id=telegram_chat_id,
+                         new_password=pw)
+    except ValueError as e:
+        return f"❌ {e}"
+    if pw and OAUTH:
+        from .oauth import provider as _p
+
+        _p.logout_user(u.name)
+    out = f"✅ {u.name} 수정됨 · 권한: {', '.join(u.perms)}"
+    return out + (f"\n새 비밀번호: {pw}" if pw else "")
+
+
+@mcp.tool()
+@needs("admin")
+async def user_remove(login_id: str) -> str:
+    """사용자를 삭제하고 바로 접속을 끊습니다 (주인만). 그 사람의 기억/가격 추적 기록은 남아 있습니다.
+
+    Args:
+        login_id: 아이디
+    """
+    ok = users.remove(login_id)
+    if ok and OAUTH:
+        from .oauth import provider as _p
+
+        _p.logout_user(login_id)
+    return "✅ 삭제했어요." if ok else "그 사용자가 없어요."
+
+
+if OAUTH:
+    from .oauth import login_get, login_post
+
+    mcp.custom_route("/login", methods=["GET"])(login_get)
+    mcp.custom_route("/login", methods=["POST"])(login_post)
+
+
 @mcp.custom_route("/health", methods=["GET"])
 async def health(_: Request):
     return JSONResponse({"ok": True, "naver_api": settings.has_naver_api})
 
 
 class SecretPathAuth:
-    """/mcp/<비밀키> 경로 또는 Authorization: Bearer <비밀키> 헤더로만 /mcp 접속을 허용."""
+    """인증 앞단.
 
-    def __init__(self, app: ASGIApp, token: str, mcp_path: str = "/mcp") -> None:
+    - /mcp/<비밀키> 주소는 Authorization: Bearer <비밀키> 로 바꿔서 넘긴다 (예전 방식 지원).
+    - OAuth가 켜져 있으면 나머지 확인(401 → 로그인 화면)은 MCP SDK가 한다.
+    - OAuth가 꺼져 있으면 여기서 비밀키를 확인하고, 틀리면 404.
+    """
+
+    def __init__(self, app: ASGIApp, mcp_path: str = "/mcp") -> None:
         self.app = app
-        self.token = token
         self.mcp_path = mcp_path
 
-    def _ok(self, candidate: str) -> bool:
-        return bool(candidate) and hmac.compare_digest(candidate.encode(), self.token.encode())
-
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http" or not self.token:
+        if scope["type"] != "http":
             return await self.app(scope, receive, send)
         path: str = scope["path"].rstrip("/") or "/"
-        if path == "/health":
-            return await self.app(scope, receive, send)
+        headers = list(scope.get("headers") or [])
         prefix = self.mcp_path + "/"
-        if path.startswith(prefix) and self._ok(path[len(prefix):]):
-            scope = dict(scope, path=self.mcp_path, raw_path=self.mcp_path.encode())
+        if path.startswith(prefix):
+            token = path[len(prefix):]
+            headers = [(k, v) for k, v in headers if k != b"authorization"]
+            headers.append((b"authorization", f"Bearer {token}".encode()))
+            scope = dict(scope, path=self.mcp_path, raw_path=self.mcp_path.encode(), headers=headers)
+            path = self.mcp_path
+        if OAUTH:
             return await self.app(scope, receive, send)
-        if path == self.mcp_path:
-            auth = dict(scope.get("headers") or []).get(b"authorization", b"").decode()
-            if auth.lower().startswith("bearer ") and self._ok(auth[7:].strip()):
-                return await self.app(scope, receive, send)
-        # 401이면 클라이언트가 OAuth를 시도하므로, 주소가 틀리면 404로 답한다
-        return await PlainTextResponse("Not Found", status_code=404)(scope, receive, send)
+
+        # ---- OAuth 꺼짐: 비밀키 방식만 ----
+        if path != self.mcp_path or not settings.auth_token:
+            return await self.app(scope, receive, send)
+        auth = dict(scope.get("headers") or []).get(b"authorization", b"").decode()
+        user = users.by_token(auth[7:].strip()) if auth.lower().startswith("bearer ") else None
+        if not user:
+            return await PlainTextResponse("Not Found", status_code=404)(scope, receive, send)
+        tok = users.current.set(user)
+        try:
+            return await self.app(scope, receive, send)
+        finally:
+            users.current.reset(tok)
 
 
 def build_app():
@@ -629,9 +836,11 @@ def build_app():
             task.cancel()
 
     app.router.lifespan_context = lifespan
-    if not settings.auth_token:
-        log.warning("MCP_AUTH_TOKEN이 비어 있어요! 외부에 공개하기 전에 꼭 설정하세요.")
-    return SecretPathAuth(app, settings.auth_token)
+    if OAUTH:
+        log.info("로그인(OAuth) 사용: %s/mcp", settings.public_url)
+    elif not settings.auth_token:
+        log.warning("MCP_AUTH_TOKEN과 OWNER_PASSWORD가 모두 비어 있어요! 외부에 공개하기 전에 꼭 설정하세요.")
+    return SecretPathAuth(app)
 
 
 def main() -> None:

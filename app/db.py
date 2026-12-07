@@ -58,6 +58,15 @@ def _path() -> Path:
     return p / "mcp.db"
 
 
+def _migrate(c: sqlite3.Connection) -> None:
+    """여러 사용자 지원: user 열 추가 (기존 데이터는 주인 것으로)."""
+    for table in ("memories", "price_watches"):
+        cols = {r[1] for r in c.execute(f"PRAGMA table_info({table})")}
+        if "user" not in cols:
+            c.execute(f"ALTER TABLE {table} ADD COLUMN user TEXT NOT NULL DEFAULT 'owner'")
+        c.execute(f"CREATE INDEX IF NOT EXISTS {table}_user ON {table}(user)")
+
+
 def conn() -> sqlite3.Connection:
     global _conn, HAS_TRIGRAM
     with _lock:
@@ -66,6 +75,7 @@ def conn() -> sqlite3.Connection:
             c.row_factory = sqlite3.Row
             c.execute("PRAGMA journal_mode=WAL")
             c.executescript(SCHEMA)
+            _migrate(c)
             try:
                 # trigram 토크나이저는 한국어 부분 검색이 잘 됨 (SQLite 3.34+)
                 c.execute(

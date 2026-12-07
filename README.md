@@ -2,6 +2,8 @@
 
 Claude나 Gemini가 **네이버 블로그·쇼핑·웹을 직접 검색하고 글 본문까지 읽은 뒤**, 협찬글과 중복을 걸러내고 출처를 달아 답하게 해 주는 MCP 서버입니다. 시놀로지 NAS의 Container Manager(도커)에서 돌리고, 폰의 Claude 앱에서도 쓸 수 있습니다.
 
+**가족·친구와 같이 쓸 수 있어요.** 사람마다 아이디/비밀번호로 로그인하고, 기억과 가격 추적은 각자 따로 저장됩니다. NAS 파일·사진 정리·NAS 상태·댓글 같은 민감한 기능은 주인만 쓰고, 필요하면 사람별로 허용할 수 있어요.
+
 ## 들어 있는 도구
 
 | 분류 | 도구 | 하는 일 |
@@ -17,6 +19,7 @@ Claude나 Gemini가 **네이버 블로그·쇼핑·웹을 직접 검색하고 �
 | NAS 파일 | `nas_find_files` / `nas_list_folder` / `nas_read_file` / `nas_save_note` | 연결한 공유 폴더에서 파일 찾기·읽기, 리서치 결과를 NAS에 저장 |
 | NAS 상태 | `nas_status` | CPU·메모리, 볼륨 용량, 디스크 온도·SMART |
 | 사진 정리 | `photo_organize_plan` / `photo_find_duplicates` / `photo_apply` / `photo_undo` | 촬영일별 폴더 정리, 날짜형 이름 바꾸기, 똑같은 사진 찾기. **항상 계획을 먼저 보여주고 승인 후 실행**, 되돌리기 가능, 삭제 없음 |
+| 사용자 관리 | `whoami` / `user_add` / `user_list` / `user_update` / `user_remove` | 가족 계정 만들기·권한·비밀번호 재발급·삭제 (주인만) |
 | 댓글 (기본 꺼짐) | `comment_preview` / `comment_post` / `comment_history` / `naver_login_status` | 블로그 글을 읽고 댓글 초안 → **사용자가 승인한 것만** 한 건씩 게시 |
 
 협찬 판별은 "소정의 원고료", "제품을 제공받아", "쿠팡 파트너스", "체험단" 같은 표기를 찾아서 합니다. "내돈내산" 표기는 반대로 표시해 줍니다.
@@ -25,13 +28,8 @@ Claude나 Gemini가 **네이버 블로그·쇼핑·웹을 직접 검색하고 �
 
 ## 1. 준비물
 
-### 1-1. 접속 비밀 키 만들기 (필수)
-외부에서 아무나 쓰지 못하게 주소에 넣는 비밀 키입니다. NAS에 SSH로 접속하거나 PC 터미널에서:
-
-```bash
-openssl rand -hex 24
-```
-나온 48자리 문자열을 메모해 두세요. (터미널이 어렵다면 비밀번호 생성기로 영문+숫자 40자 이상 만들어도 됩니다.)
+### 1-1. 주인 비밀번호 정하기 (필수)
+내가 로그인할 아이디(`OWNER_ID`, 기본 `admin`)와 비밀번호(`OWNER_PASSWORD`)를 정하세요. 밖에서 접속하는 서버라 **길고 어렵게** 하는 게 좋아요. 비밀번호 관리 앱으로 20자 이상 만들기를 추천해요.
 
 ### 1-2. 네이버 검색 API 키 (선택, 강력 추천)
 없어도 동작하지만, 있으면 **쇼핑 최저가 비교**가 되고 검색이 훨씬 안정적입니다. 무료(하루 25,000회).
@@ -48,7 +46,9 @@ openssl rand -hex 24
 1. **File Station**에서 `docker/naver-mcp` 폴더를 만듭니다.
 2. 이 저장소의 `.env.example` 내용을 복사해 그 폴더에 `.env` 파일로 저장하고 값을 채웁니다.
    ```
-   MCP_AUTH_TOKEN=1-1에서 만든 비밀키
+   PUBLIC_URL=https://arari.synology.me:8443   ← 3번에서 만들 주소
+   OWNER_ID=admin
+   OWNER_PASSWORD=1-1에서 정한 비밀번호
    NAVER_CLIENT_ID=...
    NAVER_CLIENT_SECRET=...
    ```
@@ -78,8 +78,9 @@ openssl rand -hex 24
 
 최종 MCP 주소는:
 ```
-https://arari.synology.me:8443/mcp/<비밀키>
+https://arari.synology.me:8443/mcp
 ```
+`.env`의 `PUBLIC_URL`이 이 주소의 앞부분(`https://arari.synology.me:8443`)과 같아야 로그인이 됩니다.
 
 > 공유기 포트포워딩을 못 하는 환경이면 `docker-compose.yml` 아래쪽의 Cloudflare Tunnel 부분을 쓰세요 (Cloudflare 계정과 도메인 필요).
 
@@ -88,24 +89,39 @@ https://arari.synology.me:8443/mcp/<비밀키>
 ## 4. Claude / Gemini에 연결
 
 ### Claude (웹·데스크톱·폰 앱 모두)
-1. PC 브라우저에서 claude.ai → **설정 → 커넥터 → 커스텀 커넥터 추가**
-2. 이름 `네이버 리서치`, URL에 위 최종 MCP 주소 입력 → 추가
-3. 끝. 같은 계정이면 **폰의 Claude 앱에서도 자동으로** 쓸 수 있어요. 대화창의 도구 메뉴에서 켜져 있는지 확인하세요.
+1. PC 브라우저(또는 폰 브라우저)에서 claude.ai → **설정 → 커넥터 → 커스텀 커넥터 추가**
+2. 이름 `네이버 리서치`, URL `https://arari.synology.me:8443/mcp` → 추가 → **연결**
+3. 초록색 로그인 화면이 뜨면 아이디/비밀번호 입력 → 끝
+4. 같은 Claude 계정이면 **폰의 Claude 앱에서도 자동으로** 쓸 수 있어요.
 
 ### Gemini
-- **Gemini 앱/웹**: gemini.google.com → 설정 → 연결된 앱 → 맞춤 앱 추가 → 위 주소 입력.
+- **Gemini 앱/웹**: gemini.google.com → 설정 → 연결된 앱 → 맞춤 앱 추가 → 같은 주소 → 로그인.
   ⚠️ 2026년 12월 기준 이 기능은 **미국 거주 개인 계정만** 열려 있어 한국 계정에서는 메뉴가 안 보일 수 있습니다.
-- **Gemini CLI (PC)**: `~/.gemini/settings.json`
+- **Gemini CLI (PC)**: `~/.gemini/settings.json` 에 넣으면 처음 쓸 때 브라우저로 로그인 화면이 떠요.
   ```json
-  {
-    "mcpServers": {
-      "naver": {
-        "httpUrl": "https://arari.synology.me:8443/mcp",
-        "headers": { "Authorization": "Bearer <비밀키>" }
-      }
-    }
-  }
+  { "mcpServers": { "naver": { "httpUrl": "https://arari.synology.me:8443/mcp" } } }
   ```
+
+### 가족·친구 추가하기 (5~6명)
+각자 **자기 Claude(또는 Gemini) 계정**에 위와 같은 방법으로 커넥터를 추가하고, 주인이 만들어 준 아이디/비밀번호로 로그인하면 됩니다.
+
+계정 만들기는 두 가지 방법 중 편한 걸로:
+- **Claude에게 말로**: "엄마 계정 만들어줘" → 아이디·비밀번호·연결 방법을 알려줘요. "지수는 NAS 파일도 보게 해줘", "엄마 비밀번호 다시 만들어줘", "지수 계정 삭제해줘" 도 돼요.
+- **NAS에서 명령으로** (SSH): `sudo docker exec naver-mcp python -m app.users add 엄마`
+
+| 기능 | 가족 기본값 |
+|---|---|
+| 검색·리서치·유튜브 | ✅ |
+| 기억 (각자 따로) | ✅ |
+| 가격 추적 (각자 따로, 알림도 각자) | ✅ — 알림 받으려면 "엄마 알림은 ntfy 주소 ○○로 해줘" |
+| NAS 파일 찾기·저장 | ❌ (허용 가능) |
+| NAS 상태 | ❌ (허용 가능) |
+| 사진 정리 | ❌ (허용 가능) |
+| 네이버 댓글 (주인 계정으로 달림) | ❌ (허용 가능, 비추천) |
+
+- 로그인은 한 번 하면 계속 유지돼요 (최대 6개월). 비밀번호를 다시 만들거나 계정을 지우면 바로 끊겨요.
+- 로그인 실패가 10분에 10번 넘으면 잠시 막혀요.
+- 예전 방식인 비밀 주소(`/mcp/<MCP_AUTH_TOKEN>`)도 주인용으로 계속 쓸 수 있어요.
 
 ---
 
@@ -172,7 +188,9 @@ https://arari.synology.me:8443/mcp/<비밀키>
 
 | 증상 | 확인할 것 |
 |---|---|
-| `/health`는 되는데 Claude가 연결 실패 | 주소 끝의 비밀키 오타, `https://` 인지, 포트 `8443` 포함했는지 |
+| `/health`는 되는데 Claude가 연결 실패 | 주소가 `https://...:8443/mcp` 인지, `.env`의 `PUBLIC_URL`이 같은 주소(끝의 `/mcp` 뺀 것)인지 |
+| 로그인 화면이 안 뜨고 바로 실패 | `OWNER_PASSWORD`와 `PUBLIC_URL`이 둘 다 있어야 로그인이 켜져요. 고친 뒤 컨테이너 다시 시작 |
+| 로그인 후 "만료" 화면 | 15분 안에 로그인해야 해요. Claude에서 다시 연결 |
 | 리서치가 중간에 끊김 | 역방향 프록시 시간 초과 300초 설정 |
 | 네이버 결과가 이상하거나 비어 있음 | 네이버 API 키 설정 (키 없이 화면을 읽는 방식은 네이버 화면 개편 때 깨질 수 있어요) |
 | 유튜브 자막을 못 가져옴 | 자막이 없는 영상이거나 유튜브가 잠시 막은 경우. 다른 영상으로 시도 |
@@ -189,7 +207,7 @@ python -m venv .venv && . .venv/bin/activate
 pip install -r requirements.txt pytest
 playwright install chromium
 python -m pytest
-MCP_AUTH_TOKEN=dev python -m app.server   # http://localhost:8000/mcp/dev
+MCP_AUTH_TOKEN=dev python -m app.server   # http://localhost:8000/mcp/dev (로그인 없는 개발 모드)
 ```
 `MCP_TRANSPORT=stdio` 로 실행하면 Claude 데스크톱 등에서 로컬 stdio 서버로도 쓸 수 있습니다.
 

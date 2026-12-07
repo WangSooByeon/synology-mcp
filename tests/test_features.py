@@ -50,7 +50,7 @@ def test_price_watch_flow(data_dir, setting, monkeypatch):
 
     sent = []
 
-    async def fake_send(title, body, url=""):
+    async def fake_send(title, body, url="", **kw):
         sent.append(body)
         return True
 
@@ -159,3 +159,23 @@ def test_comment_post_requires_preview(data_dir, setting):
     pv = comments.preview("https://blog.naver.com/abc/223456789012", "원래 내용")
     with pytest.raises(comments.CommentError, match="달라요"):
         asyncio.run(comments.post(pv["code"], "https://blog.naver.com/abc/223456789012", "바뀐 내용"))
+
+
+def test_price_watch_per_user(data_dir, setting, monkeypatch):
+    import asyncio
+
+    from app import naver
+
+    setting(naver_client_id="x", naver_client_secret="y")
+
+    async def fake_api(kind, q, n, sort):
+        return [{"title": q, "price": 1000, "product_id": q, "url": "https://s/1", "mall": "몰"}]
+
+    monkeypatch.setattr(naver, "search_api", fake_api)
+    a = asyncio.run(pricewatch.add("상품A", user="owner"))
+    asyncio.run(pricewatch.add("상품B", user="엄마"))
+    assert [w["title"] for w in pricewatch.list_watches("owner")] == ["상품A"]
+    assert [w["title"] for w in pricewatch.list_watches("엄마")] == ["상품B"]
+    assert len(pricewatch.list_watches(pricewatch.ALL)) == 2
+    assert not pricewatch.remove(a["id"], user="엄마")  # 남의 것은 못 지움
+    assert pricewatch.history(a["id"], user="엄마") == []

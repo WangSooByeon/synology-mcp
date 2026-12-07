@@ -9,6 +9,7 @@ import time
 
 from . import db, naver, notify
 from .config import settings
+from .users import me
 
 log = logging.getLogger(__name__)
 
@@ -33,7 +34,8 @@ def _match(items: list[dict], product_id: str, query: str) -> dict | None:
     return min(ok, key=lambda i: i["price"]) if ok else None
 
 
-async def add(query: str, target_price: int | None = None, product_id: str = "") -> dict:
+async def add(query: str, target_price: int | None = None, product_id: str = "", user: str | None = None) -> dict:
+    user = user or me().name
     _need_api()
     items = await naver.search_api("shop", query, 40, "sim")
     hit = _match(items, product_id, query)
@@ -43,8 +45,9 @@ async def add(query: str, target_price: int | None = None, product_id: str = "")
     c = db.conn()
     cur = c.execute(
         "INSERT INTO price_watches(created, query, product_id, title, target_price, last_price, lowest_price,"
-        " last_url, last_mall, last_checked) VALUES (?,?,?,?,?,?,?,?,?,?)",
-        (now, query, product_id, hit["title"], target_price, hit["price"], hit["price"], hit["url"], hit.get("mall", ""), now),
+        " last_url, last_mall, last_checked, user) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        (now, query, product_id, hit["title"], target_price, hit["price"], hit["price"], hit["url"], hit.get("mall", ""),
+         now, user),
     )
     wid = int(cur.lastrowid)
     c.execute(
@@ -54,18 +57,32 @@ async def add(query: str, target_price: int | None = None, product_id: str = "")
     return {"id": wid, **hit}
 
 
-def list_watches(active_only: bool = True) -> list[dict]:
-    sql = "SELECT * FROM price_watches" + (" WHERE active=1" if active_only else "") + " ORDER BY id"
-    return [dict(r) for r in db.conn().execute(sql).fetchall()]
+ALL = "*"
 
 
-def remove(watch_id: int) -> bool:
-    return db.conn().execute("UPDATE price_watches SET active=0 WHERE id=?", (watch_id,)).rowcount > 0
+def list_watches(user: str | None = None, active_only: bool = True) -> list[dict]:
+    """user=ALL 이면 모든 사람 것 (백그라운드 확인용)."""
+    user = user or me().name
+    sql, params = "SELECT * FROM price_watches WHERE 1=1", []
+    if user != ALL:
+        sql += " AND user=?"
+        params.append(user)
+    if active_only:
+        sql += " AND active=1"
+    return [dict(r) for r in db.conn().execute(sql + " ORDER BY id", params).fetchall()]
 
 
-def history(watch_id: int, days: int = 30) -> list[dict]:
+def remove(watch_id: int, user: str | None = None) -> bool:
+    return db.conn().execute(
+        "UPDATE price_watches SET active=0 WHERE id=? AND user=?", (watch_id, user or me().name)
+    ).rowcount > 0
+
+
+def history(watch_id: int, days: int = 30, user: str | None = None) -> list[dict]:
     rows = db.conn().execute(
-        "SELECT * FROM price_history WHERE watch_id=? AND ts>? ORDER BY ts", (watch_id, time.time() - days * 86400)
+        "SELECT h.* FROM price_history h JOIN price_watches w ON w.id=h.watch_id "
+        "WHERE h.watch_id=? AND w.user=? AND h.ts>? ORDER BY h.ts",
+        (watch_id, user or me().name, time.time() - days * 86400),
     ).fetchall()
     return [dict(r) for r in rows]
 
@@ -99,14 +116,18 @@ async def check_one(w: dict) -> dict:
         (price, price, price, hit["url"], hit.get("mall", ""), now, w["id"]),
     )
     if alert:
-        await notify.send(f"💸 가격 알림: {w['title'][:40]}", f"{price:,}원 ({hit.get('mall', '')}) - {alert}", hit["url"])
+        await notify.send(
+            f"💸 가격 알림: {w['title'][:40]}", f"{price:,}원 ({hit.get('mall', '')}) - {alert}", hit["url"],
+            user=w.get("user") or "owner",
+        )
     return {"id": w["id"], "found": True, "price": price, "alert": alert, "url": hit["url"], "mall": hit.get("mall", "")}
 
 
-async def check_all() -> list[dict]:
+async def check_all(user: str | None = None) -> list[dict]:
+    """user=None 이면 지금 요청한 사람 것만, ALL 이면 전부."""
     _need_api()
     out = []
-    for w in list_watches():
+    for w in list_watches(user):
         try:
             out.append(await check_one(w))
         except Exception as e:  # noqa: BLE001
@@ -120,9 +141,9 @@ async def loop() -> None:
     """백그라운드: PRICE_CHECK_HOURS 마다 전체 확인."""
     await asyncio.sleep(60)
     while True:
-        if settings.has_naver_api and list_watches():
+        if settings.has_naver_api and list_watches(ALL):
             try:
-                res = await check_all()
+                res = await check_all(ALL)
                 log.info("가격 확인 %d건 완료", len(res))
             except Exception as e:  # noqa: BLE001
                 log.warning("가격 확인 루프 오류: %s", e)
