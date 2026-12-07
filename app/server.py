@@ -879,12 +879,14 @@ async def user_add(
     ntfy_url: str = "",
 ) -> str:
     """가족·친구 등 새 사용자를 추가하고 아이디/비밀번호를 발급합니다 (주인만).
+    주인이 비밀번호를 말했으면 반드시 password 에 그대로 넣으세요. 말하지 않았을 때만 비워서 자동 생성합니다.
+    비밀번호가 규칙(8자 이상)에 안 맞아 오류가 나면, 임의로 다른 비밀번호를 만들지 말고 주인에게 다시 물어보세요.
     기본으로 검색·유튜브·기억·가격 추적을 쓸 수 있고, NAS 파일/상태/사진 정리/댓글은 따로 허용해야 합니다.
     결과의 아이디·비밀번호·연결 방법을 주인에게 그대로 보여주세요 (비밀번호는 다시 볼 수 없어요).
 
     Args:
         login_id: 로그인 아이디 (한글/영문/숫자, 예: "엄마", "jisu")
-        password: 비밀번호 (비우면 자동 생성, 8자 이상)
+        password: 주인이 정한 비밀번호 (8자 이상). 주인이 말하지 않았을 때만 비움 → 자동 생성
         allow_nas_files: NAS 파일 찾기/저장 허용
         allow_nas_status: NAS 상태 보기 허용
         allow_photos: 사진 정리(파일 이동) 허용
@@ -907,7 +909,7 @@ async def user_add(
     except ValueError as e:
         return f"❌ {e}"
     return (
-        f"✅ 사용자 추가\n아이디: {u.name}\n비밀번호: {pw}\n권한: {', '.join(users.PERMS[p] for p in u.perms)}\n\n"
+        f"✅ 사용자 추가\n아이디: {u.name}\n비밀번호: {pw} ({'주인이 정한 비밀번호' if password else '자동 생성'})\n권한: {', '.join(users.PERMS[p] for p in u.perms)}\n\n"
         + _connect_info()
     )
 
@@ -932,18 +934,21 @@ async def user_update(
     ntfy_url: str | None = None,
     telegram_chat_id: str | None = None,
     location_devices: list[str] | None = None,
+    new_password: str = "",
 ) -> str:
     """사용자의 권한, 비밀번호, 알림 주소, 볼 수 있는 위치 기기를 바꿉니다 (주인만).
+    주인이 새 비밀번호를 말했으면 new_password 에 그대로 넣으세요 (자동 생성하지 말 것).
 
     Args:
         login_id: 아이디
         permissions: 새 권한 목록 (research, memory, price, nas_files, nas_status, photos, comments, location, admin 중에서)
-        reset_password: True면 새 비밀번호를 만들고 기존 로그인을 모두 끊음
+        reset_password: True면 비밀번호를 무작위로 새로 만들고 기존 로그인을 모두 끊음
+        new_password: 주인이 정한 새 비밀번호 (8자 이상). 기존 로그인은 모두 끊김
         ntfy_url: 가격 알림용 ntfy 주소
         telegram_chat_id: 가격 알림용 텔레그램 chat id
         location_devices: 위치 기록에서 볼 수 있는 Traccar 기기 이름 목록 (location 권한도 필요)
     """
-    pw = users.gen_password() if reset_password else None
+    pw = new_password or (users.gen_password() if reset_password else None)
     try:
         u = users.update(login_id, perms=permissions, ntfy_url=ntfy_url, telegram_chat_id=telegram_chat_id,
                          new_password=pw, devices=location_devices)
@@ -954,7 +959,32 @@ async def user_update(
 
         _p.logout_user(u.name)
     out = f"✅ {u.name} 수정됨 · 권한: {', '.join(u.perms)}" + (f" · 위치 기기: {', '.join(u.devices)}" if u.devices else "")
-    return out + (f"\n새 비밀번호: {pw}" if pw else "")
+    return out + (f"\n새 비밀번호: {pw}" + (" (주인이 정한 비밀번호)" if new_password else " (자동 생성)") if pw else "")
+
+
+@mcp.tool()
+async def change_my_password(current_password: str, new_password: str) -> str:
+    """로그인한 사용자가 자기 비밀번호를 바꿉니다 (가족 누구나). 바꾸면 다른 기기의 로그인은 끊깁니다.
+    주인 계정의 비밀번호는 NAS 설정(OWNER_PASSWORD)에서만 바꿀 수 있어요.
+
+    Args:
+        current_password: 지금 비밀번호
+        new_password: 새 비밀번호 (8자 이상)
+    """
+    u = users.me()
+    if u.name == users.OWNER:
+        return "주인 비밀번호는 Container Manager 프로젝트의 OWNER_PASSWORD 를 바꾸고 다시 시작하면 바뀌어요."
+    if not users.login(u.name, current_password):
+        return "❌ 지금 비밀번호가 맞지 않아요."
+    try:
+        users.update(u.name, new_password=new_password)
+    except ValueError as e:
+        return f"❌ {e}"
+    if OAUTH:
+        from .oauth import provider as _p
+
+        _p.logout_user(u.name)
+    return "✅ 비밀번호를 바꿨어요. 다른 기기에서는 새 비밀번호로 다시 로그인하세요."
 
 
 @mcp.tool()

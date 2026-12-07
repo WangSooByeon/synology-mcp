@@ -170,7 +170,7 @@ def add(name: str, perms: list[str] | None = None, ntfy_url: str = "", telegram_
         raise ValueError("아이디는 한글/영문/숫자 20자 이내로, 'owner'나 주인 아이디는 쓸 수 없어요.")
     password = password or gen_password()
     if len(password) < 8:
-        raise ValueError("비밀번호는 8자 이상이어야 해요.")
+        raise ValueError("비밀번호는 8자 이상이어야 해요. 주인에게 8자 이상으로 다시 정해 달라고 물어보세요 (임의로 만들지 마세요).")
     perms = [p for p in (perms or DEFAULT_PERMS) if p in PERMS]
     with _lock:
         users = _load()
@@ -203,7 +203,7 @@ def update(name: str, perms: list[str] | None = None, ntfy_url: str | None = Non
             u.devices = [d.strip() for d in devices if d.strip()]
         if new_password is not None:
             if len(new_password) < 8:
-                raise ValueError("비밀번호는 8자 이상이어야 해요.")
+                raise ValueError("비밀번호는 8자 이상이어야 해요. 주인에게 8자 이상으로 다시 정해 달라고 물어보세요 (임의로 만들지 마세요).")
             u.password_hash = hash_password(new_password)
         _save(users)
         return u
