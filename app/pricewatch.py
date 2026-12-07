@@ -18,11 +18,6 @@ class PriceError(RuntimeError):
     pass
 
 
-def _need_api() -> None:
-    if not settings.has_naver_api:
-        raise PriceError("최저가 추적은 네이버 검색 API 키(NAVER_CLIENT_ID/SECRET)가 필요해요.")
-
-
 def _match(items: list[dict], product_id: str, query: str) -> dict | None:
     """같은 상품을 찾는다: productId가 있으면 그것으로, 없으면 검색어 단어가 모두 들어간 것 중 최저가."""
     priced = [i for i in items if i.get("price")]
@@ -36,8 +31,7 @@ def _match(items: list[dict], product_id: str, query: str) -> dict | None:
 
 async def add(query: str, target_price: int | None = None, product_id: str = "", user: str | None = None) -> dict:
     user = user or me().name
-    _need_api()
-    items = await naver.search_api("shop", query, 40, "sim")
+    items = await naver.search("shop", query, 40, "sim")
     hit = _match(items, product_id, query)
     if not hit:
         raise PriceError("검색 결과에서 상품을 못 찾았어요. 검색어를 조금 더 구체적으로 써 주세요.")
@@ -97,7 +91,7 @@ def should_alert(w: dict, new_price: int) -> str | None:
 
 
 async def check_one(w: dict) -> dict:
-    items = await naver.search_api("shop", w["query"], 40, "sim")
+    items = await naver.search("shop", w["query"], 40, "sim")
     hit = _match(items, w["product_id"], w["query"])
     now = time.time()
     if not hit:
@@ -125,7 +119,6 @@ async def check_one(w: dict) -> dict:
 
 async def check_all(user: str | None = None) -> list[dict]:
     """user=None 이면 지금 요청한 사람 것만, ALL 이면 전부."""
-    _need_api()
     out = []
     for w in list_watches(user):
         try:
@@ -141,7 +134,7 @@ async def loop() -> None:
     """백그라운드: PRICE_CHECK_HOURS 마다 전체 확인."""
     await asyncio.sleep(60)
     while True:
-        if settings.has_naver_api and list_watches(ALL):
+        if list_watches(ALL):
             try:
                 res = await check_all(ALL)
                 log.info("가격 확인 %d건 완료", len(res))

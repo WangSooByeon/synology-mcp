@@ -29,6 +29,9 @@ class Settings:
     # 네이버 검색 API (https://developers.naver.com 에서 무료 발급). 없으면 브라우저로 검색 화면을 읽음.
     naver_client_id: str = field(default_factory=lambda: os.environ.get("NAVER_CLIENT_ID", "").strip())
     naver_client_secret: str = field(default_factory=lambda: os.environ.get("NAVER_CLIENT_SECRET", "").strip())
+    # 네이버 API HUB (2026-07부터 새 검색 키는 여기서 발급, 네이버클라우드 콘솔)
+    naver_hub_id: str = field(default_factory=lambda: os.environ.get("NAVER_HUB_CLIENT_ID", "").strip())
+    naver_hub_secret: str = field(default_factory=lambda: os.environ.get("NAVER_HUB_CLIENT_SECRET", "").strip())
 
     # 동시에 여는 브라우저 탭 수 (DS918+ 기준 4 권장)
     max_pages: int = field(default_factory=lambda: _int("MAX_BROWSER_PAGES", 4))
@@ -89,6 +92,14 @@ class Settings:
 
     @property
     def has_naver_api(self) -> bool:
+        return self.has_naver_hub or self.has_naver_devcenter
+
+    @property
+    def has_naver_hub(self) -> bool:
+        return bool(self.naver_hub_id and self.naver_hub_secret)
+
+    @property
+    def has_naver_devcenter(self) -> bool:
         return bool(self.naver_client_id and self.naver_client_secret)
 
 

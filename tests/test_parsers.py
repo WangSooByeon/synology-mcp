@@ -59,6 +59,44 @@ def test_explain_naver_api_error():
         req = httpx.Request("GET", "https://openapi.naver.com/v1/search/blog.json")
         return httpx.HTTPStatusError("x", request=req, response=httpx.Response(code, json=body, request=req))
 
-    assert "하루" in naver.explain_api_error(err(429, {"errorCode": "010", "errorMessage": "Rate limit"}))
+    assert "한도" in naver.explain_api_error(err(429, {"errorCode": "010", "errorMessage": "Rate limit"}))
     assert "권한" in naver.explain_api_error(err(403, {"errorCode": "SE99", "errorMessage": "no"}))
     assert "키가 틀렸" in naver.explain_api_error(err(401, {"errorCode": "024", "errorMessage": "auth"}))
+
+
+def test_hub_route_and_shop_parse(setting):
+    from app import naver
+
+    setting(naver_hub_id="h", naver_hub_secret="s", naver_client_id="", naver_client_secret="")
+    url, h = naver._api_route("blog")
+    assert url == "https://naverapihub.apigw.ntruss.com/search/v1/blog" and h["X-NCP-APIGW-API-KEY-ID"] == "h"
+    assert naver._api_route("shop") is None  # 쇼핑은 HUB에 없음
+    setting(naver_client_id="c", naver_client_secret="d")
+    assert naver._api_route("shop")[0].endswith("/v1/search/shop.json")
+    assert "apihub" in naver._api_route("kin")[0]
+
+    import json
+    data = {"props": {"pageProps": {"list": [
+        {"item": {"productTitle": "<b>로지텍</b> 무선 마우스 M650", "lowPrice": "39000", "mallName": "A몰",
+                  "crUrl": "https://cr.shopping.naver.com/1", "nvMid": "111"}},
+        {"item": {"productName": "무선 마우스 B", "price": 12900, "id": "222"}},
+        {"item": {"title": "가격 없음 상품"}},
+    ]}}}
+    html = f'<html><script id="__NEXT_DATA__" type="application/json">{json.dumps(data, ensure_ascii=False)}</script></html>'
+    items = naver.parse_shop_html(html, 10)
+    assert [(i["title"], i["price"]) for i in items] == [("로지텍 무선 마우스 M650", 39000), ("무선 마우스 B", 12900)]
+    assert items[0]["mall"] == "A몰" and items[1]["url"].endswith("/catalog/222")
+
+
+def test_hub_error_explain():
+    import httpx
+
+    from app import naver
+
+    req = httpx.Request("GET", "https://x")
+    e = httpx.HTTPStatusError("x", request=req, response=httpx.Response(
+        401, json={"errorCode": "024", "errorMessage": "Scopes are Empty"}, request=req))
+    assert "API HUB" in naver.explain_api_error(e)
+    e = httpx.HTTPStatusError("x", request=req, response=httpx.Response(
+        429, json={"error": {"errorCode": "400", "message": "Quota Exceeded"}}, request=req))
+    assert "한도" in naver.explain_api_error(e)

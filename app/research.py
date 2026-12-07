@@ -46,8 +46,7 @@ async def gather(
         "web": _safe(websearch.search(query, 10), "웹 검색", errors),
     }
     if mode == "product":
-        if settings.has_naver_api:
-            tasks["shop"] = _safe(naver.search("shop", query, 15), "네이버 쇼핑 검색", errors)
+        tasks["shop"] = _safe(naver.search("shop", query, 15), "네이버 쇼핑 검색", errors)
         tasks["cafe"] = _safe(naver.search("cafe", query, 10), "네이버 카페 검색", errors)
     else:
         tasks["news"] = _safe(naver.search("news", query, 5), "네이버 뉴스 검색", errors)
@@ -171,6 +170,4 @@ def to_markdown(r: dict) -> str:
         out += ["", f"_협찬 표기가 있어 제외한 글 {len(r['sponsored_filtered'])}건_"]
     if r["errors"]:
         out += ["", "_일부 검색 실패: " + "; ".join(r["errors"]) + "_"]
-    if not settings.has_naver_api:
-        out += ["", "_참고: 네이버 검색 API 키가 없어 쇼핑 가격 비교는 생략됐어요._"]
     return "\n".join(out)

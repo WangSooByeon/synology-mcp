@@ -34,12 +34,21 @@ Claude나 Gemini가 **네이버 블로그·쇼핑·웹을 직접 검색하고 �
 내가 로그인할 아이디(`OWNER_ID`, 기본 `admin`)와 비밀번호(`OWNER_PASSWORD`)를 정하세요. 밖에서 접속하는 서버라 **길고 어렵게** 하는 게 좋아요. 비밀번호 관리 앱으로 20자 이상 만들기를 추천해요.
 
 ### 1-2. 네이버 검색 API 키 (선택, 강력 추천)
-없어도 동작하지만, 있으면 **쇼핑 최저가 비교**가 되고 검색이 훨씬 안정적입니다. 무료(하루 25,000회).
+없어도 블로그·웹·뉴스·카페는 브라우저로 검색되지만, 있으면 훨씬 빠르고 안정적이고 지식iN도 됩니다. 지금은 무료예요.
 
-1. https://developers.naver.com/apps/#/register 접속, 네이버 로그인
-2. 애플리케이션 이름 아무거나, **사용 API: 검색** 선택
-3. 환경: WEB 설정, URL은 `http://localhost` 입력 후 등록
-4. 나오는 **Client ID / Client Secret** 메모
+2026년 7월부터 네이버 개발자센터에서는 검색 API를 새로 신청할 수 없어서(“신규 등록할 수 없는 API”), **네이버 API HUB**(네이버클라우드)에서 키를 받아요.
+1. 네이버클라우드 플랫폼의 [NAVER API HUB](https://www.ncloud.com/product/applicationService/naverApiHub) 페이지 → **신청하기**
+2. 회원가입(이메일) → 실명 인증 → **결제 수단 등록**(카드, 지금은 무료라 돈은 안 나가요)
+3. API HUB 콘솔 → **+ 서비스 이용 신청** → 약관 동의
+4. **+ Application 등록** → API에서 **검색(Search)** 선택, 이름은 영문(예: `synomcp`)
+5. **인증 정보**에서 Client ID / Client Secret 복사 → 환경변수에
+   ```yaml
+   NAVER_HUB_CLIENT_ID: "Client ID"
+   NAVER_HUB_CLIENT_SECRET: "Client Secret"
+   ```
+예전에 개발자센터에서 받은 검색 키가 있으면 `NAVER_CLIENT_ID/SECRET`도 계속 쓸 수 있어요.
+
+**쇼핑 검색**: 네이버 쇼핑 검색 API는 2026년 7월에 끝났어요. 그래서 쇼핑·최저가 추적은 네이버 쇼핑 화면을 브라우저로 읽어서 가져와요(옛 개발자센터 쇼핑 키가 살아 있으면 그걸 먼저 씀). 네이버가 자동 접속을 막으면 실패할 수 있어요. 잘 되는지는 Claude에게 "네이버 API 확인해줘"(`naver_api_check`)로 볼 수 있어요.
 
 ---
 
