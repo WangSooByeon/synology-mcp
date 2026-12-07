@@ -23,6 +23,18 @@ services:
       # - /volume1/video:/nas/video:ro
       # - /volume1/music:/nas/music:ro
 
+  # (선택) 위치 기록 서버 Traccar — README의 '5-5. 위치 기록' 참고. 쓰려면 아래 주석을 풀어요.
+  # traccar:
+  #   image: traccar/traccar:latest
+  #   container_name: traccar
+  #   restart: unless-stopped
+  #   ports:
+  #     - "8082:8082"   # 웹 화면 (집 안에서 http://NAS주소:8082)
+  #     - "5055:5055"   # 휴대폰 Traccar Client 가 위치를 보내는 곳
+  #   volumes:
+  #     - ./traccar/data:/opt/traccar/data
+  #     - ./traccar/logs:/opt/traccar/logs
+
   # (선택) 공유기 포트포워딩 없이 외부 HTTPS 주소를 만들고 싶을 때: Cloudflare Tunnel
   # .env 에 CLOUDFLARE_TUNNEL_TOKEN 을 넣고 아래 주석을 풀면 됩니다.
   # cloudflared:

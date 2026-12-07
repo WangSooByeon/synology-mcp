@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import functools
 import hmac
 from contextlib import asynccontextmanager
@@ -17,7 +18,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp_types import ToolAnnotations
 
 from . import extract, naver, websearch
-from . import comments, dsm, memory, nasfiles, photos, pricewatch, users, youtube
+from . import comments, dsm, geocode, memory, nasfiles, photos, pricewatch, traccar, users, youtube
 from . import research as rs
 from .config import settings
 from .text import truncate
@@ -556,6 +557,128 @@ async def photo_undo(plan_id: str) -> str:
     return await _photo(run)
 
 
+# ---- 위치 기록 (Traccar) -----------------------------------------------------------
+
+
+async def _loc(coro) -> str:
+    try:
+        return await coro
+    except traccar.TraccarError as e:
+        return f"❌ {e}"
+    except Exception as e:  # noqa: BLE001
+        return f"❌ Traccar에 연결하지 못했어요 ({settings.traccar_url or '주소 없음'}): {e}"
+
+
+@mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
+@needs("location")
+async def location_devices() -> str:
+    """위치 기록 중인 기기(휴대폰) 목록과 마지막 위치 시각을 보여줍니다. 내가 볼 수 있는 기기만 나옵니다."""
+
+    async def run():
+        ds = await traccar.devices()
+        if not ds:
+            return "볼 수 있는 기기가 없어요."
+        lines = []
+        for d in ds:
+            t = traccar.parse_time(d.get("lastUpdate"))
+            lines.append(f"- {d['name']} (#{d['id']}) · {d.get('status', '?')} · 마지막 {t:%m-%d %H:%M}" if t else
+                         f"- {d['name']} (#{d['id']}) · 기록 없음")
+        return "\n".join(lines)
+
+    return await _loc(run())
+
+
+@mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
+@needs("location")
+async def location_now(device: str = "") -> str:
+    """기기의 가장 최근 위치와 그곳의 장소 이름을 보여줍니다.
+
+    Args:
+        device: 기기 이름 (하나뿐이면 비워도 됨)
+    """
+
+    async def run():
+        d = await traccar.pick_device(device)
+        now = dt.datetime.now(traccar.tz())
+        pts = await traccar.positions(d, now - dt.timedelta(hours=24), now)
+        if not pts:
+            return f"{d['name']}: 최근 24시간 위치 기록이 없어요."
+        p = pts[-1]
+        g = await geocode.reverse(p["lat"], p["lon"])
+        place = g["places"][0]["name"] if g.get("places") else ""
+        return (f"{d['name']} · {p['time']:%m-%d %H:%M} 기준\n{place + ' · ' if place else ''}{g.get('address', '')}\n"
+                f"{geocode.map_link(p['lat'], p['lon'], place)}")
+
+    return await _loc(run())
+
+
+@mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
+@needs("location")
+async def location_timeline(date_from: str = "오늘", date_to: str = "", device: str = "", min_stop_minutes: int = 10) -> str:
+    """날짜별로 '어디에 몇 시부터 몇 시까지 머물렀는지'(식당·카페 등 가게 이름 포함)와 이동 거리를 정리합니다.
+    여행 일지를 써 달라고 하면 이 결과를 바탕으로 쓰세요. 가게 이름은 좌표 근처에서 찾은 것이라 '근처' 후보도 참고하세요.
+
+    Args:
+        date_from: 시작 날짜 (예: "2026-12-07", "오늘", "어제")
+        date_to: 끝 날짜 (비우면 하루만, 최대 31일)
+        device: 기기 이름 (하나뿐이면 비워도 됨)
+        min_stop_minutes: 이 시간(분) 이상 머문 곳만 (기본 10분)
+    """
+
+    async def run():
+        d = await traccar.pick_device(device)
+        start, end = traccar.day_range(date_from, date_to)
+        ss, ts = await asyncio.gather(traccar.stops(d, start, end, max(1, min_stop_minutes)), traccar.trips(d, start, end))
+        await traccar.name_stops(ss)
+        return traccar.timeline_md(d, ss, ts, start, end)
+
+    return await _loc(run())
+
+
+@mcp.tool()
+@needs("location")
+async def location_export(date_from: str = "오늘", date_to: str = "", device: str = "", min_stop_minutes: int = 10,
+                          journal: str = "") -> str:
+    """위치 기록을 NAS의 '여행이동경로' 폴더에 파일로 저장합니다: 경로 GPX, 지도 HTML(브라우저로 열면 지도),
+    머문 곳 정리(md). 이 폴더를 Cloud Sync로 원드라이브와 연결해 두면 자동으로 백업됩니다.
+
+    Args:
+        date_from: 시작 날짜 (예: "2026-12-07", "오늘", "어제")
+        date_to: 끝 날짜 (비우면 하루만)
+        device: 기기 이름
+        min_stop_minutes: 이 시간(분) 이상 머문 곳만
+        journal: (선택) Claude가 쓴 여행 일지 본문. 넣으면 정리 파일 맨 위에 함께 저장
+    """
+
+    async def run():
+        d = await traccar.pick_device(device)
+        start, end = traccar.day_range(date_from, date_to)
+        pts, ss, ts = await asyncio.gather(
+            traccar.positions(d, start, end), traccar.stops(d, start, end, max(1, min_stop_minutes)), traccar.trips(d, start, end)
+        )
+        if not pts:
+            return "이 기간에는 위치 기록이 없어요."
+        await traccar.name_stops(ss)
+        label = f"{start:%Y-%m-%d}" + (f"_{end:%Y-%m-%d}" if end.date() != start.date() else "")
+        base = f"{label} {d['name']}"
+        u = users.me()
+        sub = "여행이동경로" if u.name == users.OWNER else f"여행이동경로/{u.name}"
+        md = traccar.timeline_md(d, ss, ts, start, end)
+        if journal.strip():
+            md = journal.strip() + "\n\n---\n\n" + md
+        saved = [
+            nasfiles.save(f"{base}.gpx", traccar.gpx(d, pts, ss), sub),
+            nasfiles.save(f"{base} 지도.html", traccar.map_html(d, pts, ss, base), sub),
+            nasfiles.save(f"{base} 기록.md", md, sub),
+        ]
+        return f"✅ 저장했어요 (위치 {len(pts):,}개, 머문 곳 {len(ss)}곳)\n" + "\n".join(f"- {p}" for p in saved)
+
+    try:
+        return await _loc(run())
+    except nasfiles.NasError as e:
+        return f"❌ {e}"
+
+
 # ---- 2단계: 네이버 블로그 댓글 (ENABLE_COMMENTS=true 일 때만 도구가 보임) ----------
 
 COMMENT_GUIDE = (
@@ -675,6 +798,7 @@ async def user_add(
     allow_nas_status: bool = False,
     allow_photos: bool = False,
     allow_comments: bool = False,
+    allow_location_devices: list[str] | None = None,
     ntfy_url: str = "",
 ) -> str:
     """가족·친구 등 새 사용자를 추가하고 아이디/비밀번호를 발급합니다 (주인만).
@@ -688,6 +812,7 @@ async def user_add(
         allow_nas_status: NAS 상태 보기 허용
         allow_photos: 사진 정리(파일 이동) 허용
         allow_comments: 주인 네이버 계정으로 댓글 달기 허용
+        allow_location_devices: 위치 기록에서 이 사람이 볼 수 있는 Traccar 기기 이름 목록 (보통 본인 휴대폰 하나)
         ntfy_url: 이 사람의 가격 알림용 ntfy 주소 (선택)
     """
     perms = list(users.DEFAULT_PERMS)
@@ -695,8 +820,12 @@ async def user_add(
                     (allow_comments, "comments")):
         if flag:
             perms.append(p)
+    if allow_location_devices:
+        perms.append("location")
     try:
         u, pw = users.add(login_id, perms, ntfy_url=ntfy_url, password=password)
+        if allow_location_devices:
+            u = users.update(u.name, devices=allow_location_devices)
     except ValueError as e:
         return f"❌ {e}"
     return (
@@ -724,27 +853,29 @@ async def user_update(
     reset_password: bool = False,
     ntfy_url: str | None = None,
     telegram_chat_id: str | None = None,
+    location_devices: list[str] | None = None,
 ) -> str:
-    """사용자의 권한, 비밀번호, 알림 주소를 바꿉니다 (주인만).
+    """사용자의 권한, 비밀번호, 알림 주소, 볼 수 있는 위치 기기를 바꿉니다 (주인만).
 
     Args:
         login_id: 아이디
-        permissions: 새 권한 목록 (research, memory, price, nas_files, nas_status, photos, comments, admin 중에서)
+        permissions: 새 권한 목록 (research, memory, price, nas_files, nas_status, photos, comments, location, admin 중에서)
         reset_password: True면 새 비밀번호를 만들고 기존 로그인을 모두 끊음
         ntfy_url: 가격 알림용 ntfy 주소
         telegram_chat_id: 가격 알림용 텔레그램 chat id
+        location_devices: 위치 기록에서 볼 수 있는 Traccar 기기 이름 목록 (location 권한도 필요)
     """
     pw = users.gen_password() if reset_password else None
     try:
         u = users.update(login_id, perms=permissions, ntfy_url=ntfy_url, telegram_chat_id=telegram_chat_id,
-                         new_password=pw)
+                         new_password=pw, devices=location_devices)
     except ValueError as e:
         return f"❌ {e}"
     if pw and OAUTH:
         from .oauth import provider as _p
 
         _p.logout_user(u.name)
-    out = f"✅ {u.name} 수정됨 · 권한: {', '.join(u.perms)}"
+    out = f"✅ {u.name} 수정됨 · 권한: {', '.join(u.perms)}" + (f" · 위치 기기: {', '.join(u.devices)}" if u.devices else "")
     return out + (f"\n새 비밀번호: {pw}" if pw else "")
 
 

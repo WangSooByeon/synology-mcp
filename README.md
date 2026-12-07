@@ -19,6 +19,7 @@ Claude나 Gemini가 **네이버 블로그·쇼핑·웹을 직접 검색하고 �
 | NAS 파일 | `nas_find_files` / `nas_list_folder` / `nas_read_file` / `nas_save_note` | 연결한 공유 폴더에서 파일 찾기·읽기, 리서치 결과를 NAS에 저장 |
 | NAS 상태 | `nas_status` | CPU·메모리, 볼륨 용량, 디스크 온도·SMART |
 | 사진 정리 | `photo_organize_plan` / `photo_find_duplicates` / `photo_apply` / `photo_undo` | 촬영일별 폴더 정리, 날짜형 이름 바꾸기, 똑같은 사진 찾기. **항상 계획을 먼저 보여주고 승인 후 실행**, 되돌리기 가능, 삭제 없음 |
+| 위치 기록 | `location_devices` / `location_now` / `location_timeline` / `location_export` | Traccar에 쌓인 휴대폰 위치로 날짜별 머문 곳(식당·카페 이름까지)·이동 거리 정리, 여행 일지, GPX·지도 파일을 NAS(원드라이브 동기화 폴더)에 저장 |
 | 사용자 관리 | `whoami` / `user_add` / `user_list` / `user_update` / `user_remove` | 가족 계정 만들기·권한·비밀번호 재발급·삭제 (주인만) |
 | 댓글 (기본 꺼짐) | `comment_preview` / `comment_post` / `comment_history` / `naver_login_status` | 블로그 글을 읽고 댓글 초안 → **사용자가 승인한 것만** 한 건씩 게시 |
 
@@ -118,6 +119,7 @@ https://arari.synology.me:8443/mcp
 | NAS 상태 | ❌ (허용 가능) |
 | 사진 정리 | ❌ (허용 가능) |
 | 네이버 댓글 (주인 계정으로 달림) | ❌ (허용 가능, 비추천) |
+| 위치 기록 | ❌ (허용하면 **자기 휴대폰 기록만** 볼 수 있게 지정) |
 
 - 로그인은 한 번 하면 계속 유지돼요 (최대 6개월). 비밀번호를 다시 만들거나 계정을 지우면 바로 끊겨요.
 - 로그인 실패가 10분에 10번 넘으면 잠시 막혀요.
@@ -158,7 +160,41 @@ https://arari.synology.me:8443/mcp
 2. `.env`에 `DSM_URL=http://NAS내부IP:5000`, `DSM_USER`, `DSM_PASSWORD` 입력.
    이 계정 비밀번호는 NAS 안의 `.env`에만 저장되고 밖으로 나가지 않습니다.
 
-### 5-5. 네이버 블로그 댓글 (선택, 신중하게)
+### 5-5. 위치 기록 (Traccar) — 여행 경로·머문 곳 자동 정리
+휴대폰이 GPS 위치를 NAS로 보내고, Claude가 "오늘 어디 다녔는지"를 가게 이름까지 정리해 줍니다.
+
+**① NAS에 Traccar 설치**
+1. `docker-compose.yml` 아래쪽 `traccar:` 부분의 `#`을 지우고, File Station에서 `docker/naver-mcp/traccar/data`, `traccar/logs` 폴더를 만듭니다.
+2. Container Manager → 프로젝트 → `naver-mcp` → **빌드**(또는 다시 시작)
+3. 집 와이파이에서 `http://NAS주소:8082` 접속 → 처음 화면에서 관리자 계정(이메일·비밀번호) 만들기
+4. `.env`에 `TRACCAR_URL=http://traccar:8082`, `TRACCAR_USER=그 이메일`, `TRACCAR_PASSWORD=그 비밀번호`
+
+**② 밖에서 휴대폰이 위치를 보낼 수 있게 (HTTPS)**
+1. DSM 역방향 프록시를 하나 더 만들기: 소스 `HTTPS` `arari.synology.me` 포트 `5443` → 대상 `HTTP` `localhost` `5055`
+2. 공유기 포트포워딩 `5443` 추가
+3. Traccar 웹(8082)은 **밖에 열지 마세요.** 집에서만 쓰거나, 열려면 강한 비밀번호와 HTTPS로만.
+
+**③ 휴대폰에 Traccar Client 설치**
+1. 앱스토어/플레이스토어에서 **Traccar Client** 설치
+2. 앱의 **기기 식별자(Device identifier)** 숫자를 확인 → Traccar 웹 → 기기 추가에 같은 숫자와 이름(예: `내폰`) 입력
+3. 앱 설정: 서버 주소 `https://arari.synology.me:5443`, 위치 정확도 **높음**, 간격 60초 정도 → 서비스 켜기
+4. 아이폰은 위치 권한 **항상 허용**, 안드로이드는 **배터리 최적화 제외**를 해 두세요.
+5. 여행 전에 집 근처에서 하루 시험해 보세요.
+
+**④ 가게 이름 찾기 (국내)**
+[카카오 개발자](https://developers.kakao.com) → 내 애플리케이션 → 앱 만들기 → **REST API 키**를 `.env`의 `KAKAO_REST_KEY`에. (앱 설정에서 **카카오맵** 사용을 켜야 할 수 있어요.) 키가 없거나 해외면 OpenStreetMap으로 찾습니다.
+
+**⑤ 원드라이브로 자동 백업**
+`location_export`는 `docker/naver-mcp/saved/여행이동경로` 폴더에 GPX·지도·기록 파일을 저장해요. DSM **Cloud Sync** 앱 → OneDrive 연결 → 로컬 폴더를 이 폴더로, 원격 폴더를 원드라이브 `여행이동경로`로 지정하면 끝.
+
+**⑥ 가족 위치**
+가족 휴대폰도 Traccar에 기기로 등록할 수 있어요. 가족에게는 "엄마는 엄마폰 위치만 보게 해줘"처럼 **본인 기기만** 허용하세요. 위치는 매우 민감한 정보라 본인 동의 없이 등록하지 마세요.
+
+물어보는 예:
+- "어제 내가 다닌 곳 정리해줘" / "12월 20일부터 23일까지 제주 여행 일지 써줘"
+- "오늘 경로 NAS에 저장해줘" (지도 파일은 PC 브라우저로 열면 지도로 보여요)
+
+### 5-6. 네이버 블로그 댓글 (선택, 신중하게)
 자동으로 여러 곳에 다는 기능은 **일부러 없습니다**. 네이버는 반복·대량 댓글을 스팸으로 보고 계정을 제한할 수 있어요. 대신 이렇게 동작합니다.
 1. Claude가 글을 읽고 댓글 초안을 써서 보여줌 (`comment_preview`)
 2. 사용자가 "좋아, 달아줘" 하면 그 한 건만 게시 (`comment_post`)
@@ -181,6 +217,7 @@ https://arari.synology.me:8443/mcp
 - "이 상품 140만원 아래로 내려가면 알려줘"
 - "NAS에서 '제주' 들어간 사진 폴더 찾아줘" / "방금 비교한 거 NAS에 저장해줘"
 - "NAS 디스크 온도랑 용량 괜찮아?"
+- "어제 다녀온 식당이랑 카페 정리해서 여행 일지로 써줘"
 - "photo 폴더의 MobileBackup 사진을 연/월 폴더로 정리하는 계획 보여줘" / "중복 사진 찾아줘"
 - "이 블로그 글에 댓글 하나 써줘 (달기 전에 보여줘)"
 
@@ -195,6 +232,8 @@ https://arari.synology.me:8443/mcp
 | 네이버 결과가 이상하거나 비어 있음 | 네이버 API 키 설정 (키 없이 화면을 읽는 방식은 네이버 화면 개편 때 깨질 수 있어요) |
 | 유튜브 자막을 못 가져옴 | 자막이 없는 영상이거나 유튜브가 잠시 막은 경우. 다른 영상으로 시도 |
 | `nas_status` 로그인 실패 | 2단계 인증이 켜진 계정인지, administrators 그룹인지 확인 |
+| 위치 기록이 비어 있음 | 휴대폰 Traccar Client 서비스가 켜져 있는지, 위치 권한 '항상', 배터리 최적화 제외, Traccar 웹에서 기기가 '온라인'인지 |
+| 가게 이름이 엉뚱함 | 건물 안 GPS 오차로 옆 가게가 잡힐 수 있어요. 결과의 '근처' 후보를 함께 보세요 |
 | 컨테이너가 시작 안 됨 | `docker-compose.yml`에 없는 공유 폴더를 연결했는지 확인 |
 | 컨테이너가 자꾸 재시작 | Container Manager → 컨테이너 → 로그 확인, 메모리 3GB 제한 확인 |
 

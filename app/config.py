@@ -66,6 +66,15 @@ class Settings:
     # ---- 사진 정리 (읽기/쓰기로 연결한 사진 폴더) ----
     photo_root: str = field(default_factory=lambda: os.environ.get("PHOTO_ROOT", "/photos"))
 
+    # ---- 위치 기록 (Traccar) ----
+    traccar_url: str = field(default_factory=lambda: os.environ.get("TRACCAR_URL", "").strip().rstrip("/"))
+    traccar_user: str = field(default_factory=lambda: os.environ.get("TRACCAR_USER", "").strip())
+    traccar_password: str = field(default_factory=lambda: os.environ.get("TRACCAR_PASSWORD", ""))
+    traccar_token: str = field(default_factory=lambda: os.environ.get("TRACCAR_TOKEN", "").strip())
+    # 좌표 → 장소 이름 (국내). https://developers.kakao.com 에서 REST API 키 (무료)
+    kakao_rest_key: str = field(default_factory=lambda: os.environ.get("KAKAO_REST_KEY", "").strip())
+    timezone: str = field(default_factory=lambda: os.environ.get("TZ", "Asia/Seoul"))
+
     # ---- NAS 상태 (DSM API) ----
     dsm_url: str = field(default_factory=lambda: os.environ.get("DSM_URL", "").strip().rstrip("/"))
     dsm_user: str = field(default_factory=lambda: os.environ.get("DSM_USER", "").strip())

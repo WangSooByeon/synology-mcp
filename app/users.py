@@ -33,6 +33,7 @@ PERMS = {
     "nas_status": "NAS 상태 보기",
     "photos": "NAS 사진 정리 (파일 이동)",
     "comments": "주인 네이버 계정으로 댓글 달기",
+    "location": "위치 기록(Traccar) 보기 — 허용된 기기만",
     "admin": "사용자 추가/삭제",
 }
 DEFAULT_PERMS = ["research", "memory", "price"]
@@ -46,6 +47,7 @@ class User:
     password_hash: str = ""
     ntfy_url: str = ""
     telegram_chat_id: str = ""
+    devices: list[str] = field(default_factory=list)  # 볼 수 있는 Traccar 기기 이름/ID (주인은 전부)
     created: float = field(default_factory=time.time)
     active: bool = True
 
@@ -180,7 +182,8 @@ def add(name: str, perms: list[str] | None = None, ntfy_url: str = "", telegram_
 
 
 def update(name: str, perms: list[str] | None = None, ntfy_url: str | None = None,
-           telegram_chat_id: str | None = None, new_token: bool = False, new_password: str | None = None) -> User:
+           telegram_chat_id: str | None = None, new_token: bool = False, new_password: str | None = None,
+           devices: list[str] | None = None) -> User:
     with _lock:
         users = _load()
         u = users.get(name)
@@ -194,6 +197,8 @@ def update(name: str, perms: list[str] | None = None, ntfy_url: str | None = Non
             u.telegram_chat_id = telegram_chat_id.strip()
         if new_token:
             u.token = secrets.token_urlsafe(24)
+        if devices is not None:
+            u.devices = [d.strip() for d in devices if d.strip()]
         if new_password is not None:
             if len(new_password) < 8:
                 raise ValueError("비밀번호는 8자 이상이어야 해요.")
