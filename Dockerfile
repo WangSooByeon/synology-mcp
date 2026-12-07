@@ -17,8 +17,10 @@ RUN apt-get update \
 
 COPY app ./app
 
-RUN useradd -m -u 1000 mcp && chown -R mcp /srv
-USER mcp
+# 시놀로지 공유 폴더 권한 문제를 피하려고 root로 실행합니다.
+# NAS 공유 폴더는 docker-compose.yml 에서 읽기 전용(:ro)으로 연결하세요.
+RUN mkdir -p /data /nas
+VOLUME ["/data"]
 
 EXPOSE 8000
 HEALTHCHECK --interval=60s --timeout=5s --start-period=20s \

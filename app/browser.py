@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextlib import asynccontextmanager
 
 from playwright.async_api import Browser, Playwright, async_playwright
 
@@ -12,6 +13,10 @@ from .config import settings
 log = logging.getLogger(__name__)
 
 _BLOCKED = {"image", "media", "font"}
+MOBILE_UA = (
+    "Mozilla/5.0 (Linux; Android 14; SM-S921N) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+)
 
 
 class BrowserPool:
@@ -34,38 +39,53 @@ class BrowserPool:
                 )
             return self._browser
 
-    async def get_html(self, url: str, wait_selector: str | None = None) -> tuple[str, str]:
-        """URL을 열어 (최종 URL, HTML)을 돌려준다."""
+    @asynccontextmanager
+    async def page(self, cookies: list[dict] | None = None, mobile: bool = False, block_assets: bool = True):
+        """새 브라우저 컨텍스트의 탭 하나를 빌려준다 (끝나면 자동으로 닫음)."""
         browser = await self._ensure()
         async with self._sem:
-            ctx = await browser.new_context(
-                user_agent=settings.user_agent,
-                locale="ko-KR",
-                timezone_id="Asia/Seoul",
-                viewport={"width": 1280, "height": 900},
-            )
-            try:
-                await ctx.route(
-                    "**/*",
-                    lambda route: route.abort()
-                    if route.request.resource_type in _BLOCKED
-                    else route.continue_(),
+            opts: dict = dict(locale="ko-KR", timezone_id="Asia/Seoul")
+            if mobile:
+                opts.update(
+                    user_agent=MOBILE_UA,
+                    viewport={"width": 412, "height": 900},
+                    is_mobile=True,
+                    has_touch=True,
                 )
-                page = await ctx.new_page()
-                await page.goto(url, wait_until="domcontentloaded", timeout=settings.page_timeout_ms)
-                if wait_selector:
-                    try:
-                        await page.wait_for_selector(wait_selector, timeout=5000)
-                    except Exception:  # noqa: BLE001 - 없으면 그냥 진행
-                        pass
-                else:
-                    try:
-                        await page.wait_for_load_state("networkidle", timeout=4000)
-                    except Exception:  # noqa: BLE001
-                        pass
-                return page.url, await page.content()
+            else:
+                opts.update(user_agent=settings.user_agent, viewport={"width": 1280, "height": 900})
+            ctx = await browser.new_context(**opts)
+            try:
+                if cookies:
+                    await ctx.add_cookies(cookies)
+                if block_assets:
+                    await ctx.route(
+                        "**/*",
+                        lambda route: route.abort()
+                        if route.request.resource_type in _BLOCKED
+                        else route.continue_(),
+                    )
+                pg = await ctx.new_page()
+                pg.set_default_timeout(settings.page_timeout_ms)
+                yield pg
             finally:
                 await ctx.close()
+
+    async def get_html(self, url: str, wait_selector: str | None = None) -> tuple[str, str]:
+        """URL을 열어 (최종 URL, HTML)을 돌려준다."""
+        async with self.page() as page:
+            await page.goto(url, wait_until="domcontentloaded", timeout=settings.page_timeout_ms)
+            if wait_selector:
+                try:
+                    await page.wait_for_selector(wait_selector, timeout=5000)
+                except Exception:  # noqa: BLE001 - 없으면 그냥 진행
+                    pass
+            else:
+                try:
+                    await page.wait_for_load_state("networkidle", timeout=4000)
+                except Exception:  # noqa: BLE001
+                    pass
+            return page.url, await page.content()
 
     async def close(self) -> None:
         if self._browser:

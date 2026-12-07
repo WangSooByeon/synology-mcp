@@ -2,7 +2,6 @@
 services:
   naver-mcp:
     # GitHub Actions가 만들어 둔 이미지를 받아옵니다 (NAS에서 빌드할 필요 없음).
-    # 직접 빌드하려면 아래 image 줄을 지우고 "build: ." 를 쓰세요.
     image: ghcr.io/wangsoobyeon/synology-mcp:latest
     container_name: naver-mcp
     restart: unless-stopped
@@ -11,6 +10,18 @@ services:
     env_file: .env
     shm_size: "1gb"
     mem_limit: 3g
+    volumes:
+      # 기억(메모리), 가격 추적, 댓글 기록이 저장되는 곳 — 꼭 유지하세요
+      - ./data:/data
+      # 리서치 결과를 저장할 폴더 (File Station에서 docker/naver-mcp/saved 로 보임)
+      - ./saved:/nas/MCP
+      # 파일 찾기에 쓸 공유 폴더들 (읽기 전용 :ro). 필요한 것만 남기고 이름을 맞추세요.
+      - /volume1/homes:/nas/homes:ro
+      - /volume1/photo:/nas/photo:ro
+      # 사진 정리용 (읽기/쓰기). 정리는 항상 미리보기 → 승인 → 실행이고, 지우는 기능은 없어요.
+      - /volume1/photo:/photos
+      # - /volume1/video:/nas/video:ro
+      # - /volume1/music:/nas/music:ro
 
   # (선택) 공유기 포트포워딩 없이 외부 HTTPS 주소를 만들고 싶을 때: Cloudflare Tunnel
   # .env 에 CLOUDFLARE_TUNNEL_TOKEN 을 넣고 아래 주석을 풀면 됩니다.

@@ -38,6 +38,37 @@ class Settings:
         )
     )
 
+    # ---- 2단계: 네이버 블로그 댓글 (기본 꺼짐) ----
+    enable_comments: bool = field(
+        default_factory=lambda: os.environ.get("ENABLE_COMMENTS", "false").lower() in ("1", "true", "yes")
+    )
+    # 브라우저에서 복사한 네이버 로그인 쿠키: "NID_AUT=...; NID_SES=..."
+    naver_cookies: str = field(default_factory=lambda: os.environ.get("NAVER_COOKIES", "").strip())
+    comment_daily_limit: int = field(default_factory=lambda: _int("COMMENT_DAILY_LIMIT", 10))
+    comment_min_interval_sec: int = field(default_factory=lambda: _int("COMMENT_MIN_INTERVAL_SEC", 120))
+    data_dir: str = field(default_factory=lambda: os.environ.get("DATA_DIR", "/data"))
+
+    # ---- 알림 (최저가 추적) ----
+    telegram_bot_token: str = field(default_factory=lambda: os.environ.get("TELEGRAM_BOT_TOKEN", "").strip())
+    telegram_chat_id: str = field(default_factory=lambda: os.environ.get("TELEGRAM_CHAT_ID", "").strip())
+    ntfy_url: str = field(default_factory=lambda: os.environ.get("NTFY_URL", "").strip())
+    price_check_hours: int = field(default_factory=lambda: _int("PRICE_CHECK_HOURS", 6))
+
+    # ---- NAS 파일 (컨테이너에 연결한 폴더) ----
+    nas_root: str = field(default_factory=lambda: os.environ.get("NAS_ROOT", "/nas"))
+    nas_save_dir: str = field(default_factory=lambda: os.environ.get("NAS_SAVE_DIR", "/nas/MCP"))
+
+    # ---- 사진 정리 (읽기/쓰기로 연결한 사진 폴더) ----
+    photo_root: str = field(default_factory=lambda: os.environ.get("PHOTO_ROOT", "/photos"))
+
+    # ---- NAS 상태 (DSM API) ----
+    dsm_url: str = field(default_factory=lambda: os.environ.get("DSM_URL", "").strip().rstrip("/"))
+    dsm_user: str = field(default_factory=lambda: os.environ.get("DSM_USER", "").strip())
+    dsm_password: str = field(default_factory=lambda: os.environ.get("DSM_PASSWORD", ""))
+    dsm_verify_ssl: bool = field(
+        default_factory=lambda: os.environ.get("DSM_VERIFY_SSL", "false").lower() in ("1", "true", "yes")
+    )
+
     @property
     def has_naver_api(self) -> bool:
         return bool(self.naver_client_id and self.naver_client_secret)

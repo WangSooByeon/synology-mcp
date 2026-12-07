@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import hmac
+from contextlib import asynccontextmanager
 import logging
 from typing import Literal
 
@@ -11,8 +13,10 @@ from starlette.responses import JSONResponse, PlainTextResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from mcp.server.mcpserver import MCPServer
+from mcp_types import ToolAnnotations
 
 from . import extract, naver, websearch
+from . import comments, dsm, memory, nasfiles, photos, pricewatch, youtube
 from . import research as rs
 from .config import settings
 from .text import truncate
@@ -30,6 +34,21 @@ mcp = MCPServer(
         "협찬 표시 글은 신뢰도를 낮게 보세요. 특정 글을 더 자세히 보려면 read_page를 쓰세요."
     ),
 )
+
+
+def _remember(tool: str, query: str, top: list[dict]) -> None:
+    try:
+        memory.log_search(tool, query, top)
+    except Exception as e:  # noqa: BLE001
+        log.warning("검색 기록 저장 실패: %s", e)
+
+
+def _safe_ctx(query: str) -> str:
+    try:
+        return memory.context_for(query)
+    except Exception as e:  # noqa: BLE001
+        log.warning("기억 불러오기 실패: %s", e)
+        return ""
 
 
 @mcp.tool()
@@ -52,7 +71,10 @@ async def research(
     """
     max_sources = max(3, min(max_sources, 12))
     r = await rs.gather(query, mode, max_sources, include_sponsored)
-    return rs.to_markdown(r)
+    _remember("research", query, r["documents"])
+    md = rs.to_markdown(r)
+    ctx = _safe_ctx(query)
+    return (ctx + "\n\n" + md) if ctx else md
 
 
 @mcp.tool()
@@ -71,6 +93,7 @@ async def naver_search(
         sort: sim(정확도), date(최신순). 쇼핑은 asc(낮은 가격순), dsc(높은 가격순)도 가능
     """
     items = await naver.search(kind, query, max(1, min(count, 50)), sort)
+    _remember(f"naver_{kind}", query, items)
     if not items:
         return f"'{query}' 네이버 {kind} 검색 결과가 없어요."
     lines = [f"# 네이버 {kind} 검색: {query}", ""]
@@ -96,6 +119,7 @@ async def web_search(query: str, count: int = 10) -> str:
         count: 결과 수 (최대 30)
     """
     items = await websearch.search(query, max(1, min(count, 30)))
+    _remember("web", query, items)
     if not items:
         return f"'{query}' 웹 검색 결과가 없어요."
     lines = [f"# 웹 검색: {query}", ""]
@@ -129,6 +153,427 @@ async def read_page(url: str, max_chars: int = 8000, use_browser: bool = False) 
     if p["truncated"]:
         body += f"\n\n…(전체 {p['length']:,}자 중 일부)"
     return "\n".join(head) + "\n\n" + body
+
+
+# ---- 메모리 -------------------------------------------------------------------
+
+
+@mcp.tool()
+async def memory_save(content: str, kind: Literal["finding", "preference", "note"] = "finding", tags: str = "") -> str:
+    """나중에 참고할 내용을 NAS에 기억해 둡니다. Claude/Gemini 어디서 접속해도 같이 쓰입니다.
+
+    이럴 때 쓰세요:
+    - 사용자가 취향/조건을 말했을 때 (예: "우리 집은 2인 가구, 반려묘 있음", "삼성 제품 선호") → kind='preference'
+    - 리서치로 중요한 결론을 얻었을 때 (예: "로봇청소기: 로보락 S8이 물걸레 후기 가장 좋음, 2026-12") → kind='finding'
+    - 사용자가 "기억해 줘"라고 할 때 → kind='note'
+
+    Args:
+        content: 기억할 내용 (한두 문장으로 요약)
+        kind: preference(취향·조건), finding(알아낸 사실·결론), note(기타 메모)
+        tags: 쉼표로 구분한 주제어 (예: "가전,로봇청소기")
+    """
+    mid = memory.save(content, kind, tags)
+    return f"기억했어요 (#{mid})."
+
+
+@mcp.tool()
+async def memory_search(query: str = "", limit: int = 15) -> str:
+    """예전에 저장한 기억과 검색 기록을 찾아봅니다. 새 질문을 받으면 먼저 관련 기억이 있는지 확인하세요.
+
+    Args:
+        query: 찾을 단어 (비우면 최근 기억과 저장된 취향)
+        limit: 최대 개수
+    """
+    if not query.strip():
+        prefs = memory.recent(20, ("preference",))
+        rec = memory.recent(limit, ("finding", "note", "search"))
+        parts = []
+        if prefs:
+            parts += ["## 저장된 취향", memory.fmt(prefs)]
+        if rec:
+            parts += ["## 최근 기억", memory.fmt(rec)]
+        return "\n".join(parts) or "아직 저장된 기억이 없어요."
+    rows = memory.search(query, max(1, min(limit, 50)))
+    return memory.fmt(rows, with_source=True) if rows else f"'{query}' 관련 기억이 없어요."
+
+
+@mcp.tool()
+async def memory_delete(memory_id: int) -> str:
+    """잘못되었거나 필요 없어진 기억을 지웁니다.
+
+    Args:
+        memory_id: memory_search 결과의 #번호
+    """
+    return "지웠어요." if memory.delete(memory_id) else "그 번호의 기억이 없어요."
+
+
+# ---- 최저가 추적 ---------------------------------------------------------------
+
+
+@mcp.tool()
+async def price_watch_add(query: str, target_price: int = 0, product_id: str = "") -> str:
+    """상품 가격 추적을 시작합니다. NAS가 정해진 주기마다 네이버 쇼핑 최저가를 확인하고,
+    추적 이후 최저가가 되거나 목표가 이하로 내려가면 알림(텔레그램/ntfy)을 보냅니다.
+
+    Args:
+        query: 상품 검색어 (모델명까지 구체적으로, 예: "로보락 S8 MaxV Ultra")
+        target_price: 이 가격(원) 이하가 되면 알림. 0이면 최저가 갱신 때마다 알림
+        product_id: naver_search(kind='shop') 결과의 상품 ID를 알면 정확히 그 상품만 추적
+    """
+    try:
+        r = await pricewatch.add(query, target_price or None, product_id)
+    except pricewatch.PriceError as e:
+        return f"❌ {e}"
+    note = "" if notify_configured() else "\n(알림 설정이 없어서 가격은 기록만 돼요. README의 '알림 설정' 참고)"
+    return f"추적 시작 #{r['id']}: {r['title']}\n지금 {r['price']:,}원 ({r.get('mall', '')})\n{r['url']}{note}"
+
+
+def notify_configured() -> bool:
+    from . import notify
+
+    return notify.configured()
+
+
+@mcp.tool()
+async def price_watch_list(check_now: bool = False) -> str:
+    """추적 중인 상품과 현재가/최저가를 보여줍니다.
+
+    Args:
+        check_now: True면 지금 바로 가격을 다시 확인
+    """
+    if check_now:
+        try:
+            await pricewatch.check_all()
+        except pricewatch.PriceError as e:
+            return f"❌ {e}"
+    ws = pricewatch.list_watches()
+    if not ws:
+        return "추적 중인 상품이 없어요."
+    return "\n".join(pricewatch.fmt_watch(w) for w in ws)
+
+
+@mcp.tool()
+async def price_history(watch_id: int, days: int = 30) -> str:
+    """추적 중인 상품의 가격 변화 기록을 보여줍니다.
+
+    Args:
+        watch_id: price_watch_list 의 #번호
+        days: 며칠치
+    """
+    import datetime as _dt
+
+    h = pricewatch.history(watch_id, days)
+    if not h:
+        return "기록이 없어요."
+    lines = [f"#{watch_id} 가격 기록 ({len(h)}건)"]
+    for x in h:
+        lines.append(f"- {_dt.datetime.fromtimestamp(x['ts']).strftime('%m-%d %H:%M')} {x['price']:,}원 {x['mall']}")
+    return "\n".join(lines)
+
+
+@mcp.tool()
+async def price_watch_remove(watch_id: int) -> str:
+    """가격 추적을 그만둡니다.
+
+    Args:
+        watch_id: price_watch_list 의 #번호
+    """
+    return "추적을 멈췄어요." if pricewatch.remove(watch_id) else "그 번호가 없어요."
+
+
+# ---- NAS 파일 -----------------------------------------------------------------
+
+
+def _nas(fn, *a, **kw) -> str:
+    try:
+        return fn(*a, **kw)
+    except nasfiles.NasError as e:
+        return f"❌ {e}"
+
+
+@mcp.tool()
+async def nas_find_files(keyword: str, folder: str = "", ext: str = "", modified_days: int = 0, limit: int = 50) -> str:
+    """NAS에서 파일/폴더를 이름으로 찾습니다 (docker-compose에서 연결한 공유 폴더 안).
+
+    Args:
+        keyword: 파일 이름에 들어간 단어 (여러 단어면 모두 포함)
+        folder: 이 폴더 안에서만 찾기 (예: "/photo/2025")
+        ext: 확장자 제한 (예: "pdf" 또는 "jpg,png")
+        modified_days: 최근 N일 안에 바뀐 것만 (0이면 전체)
+        limit: 최대 개수 (최대 200)
+    """
+    def run():
+        r = nasfiles.search(keyword, folder, ext, max(1, min(limit, 200)), modified_days)
+        if not r["results"]:
+            return f"'{keyword}' 이름의 파일을 못 찾았어요 ({r['scanned']:,}개 확인)."
+        more = " (더 있을 수 있어요)" if r["truncated"] else ""
+        return f"{len(r['results'])}개 찾음{more}\n" + nasfiles.fmt(r["results"])
+
+    import asyncio as _a
+
+    return await _a.to_thread(_nas, run)
+
+
+@mcp.tool()
+async def nas_list_folder(folder: str = "") -> str:
+    """NAS 폴더 안의 파일 목록을 보여줍니다.
+
+    Args:
+        folder: 폴더 경로 (비우면 연결된 최상위 폴더)
+    """
+    return _nas(lambda: nasfiles.fmt(nasfiles.list_dir(folder)) or "(빈 폴더)")
+
+
+@mcp.tool()
+async def nas_read_file(path: str, max_chars: int = 20000) -> str:
+    """NAS의 텍스트 파일(txt, md, csv, json 등)을 읽습니다.
+
+    Args:
+        path: 파일 경로 (nas_find_files 결과 그대로)
+        max_chars: 최대 글자 수
+    """
+    return _nas(nasfiles.read_text, path, max(500, min(max_chars, 100000)))
+
+
+@mcp.tool()
+async def nas_save_note(filename: str, content: str, subfolder: str = "") -> str:
+    """리서치 결과나 정리한 내용을 NAS의 MCP 폴더에 마크다운 파일로 저장합니다. 같은 이름이 있으면 덮어쓰지 않고 번호를 붙입니다.
+
+    Args:
+        filename: 파일 이름 (예: "로봇청소기 비교 2026-12.md")
+        content: 저장할 내용 (마크다운)
+        subfolder: MCP 폴더 안의 하위 폴더 (예: "쇼핑")
+    """
+    def run():
+        return f"저장했어요: {nasfiles.save(filename, content, subfolder)}"
+
+    return _nas(run)
+
+
+# ---- NAS 상태 -----------------------------------------------------------------
+
+
+@mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
+async def nas_status() -> str:
+    """NAS 상태를 보여줍니다: 모델, CPU·메모리 사용률, 볼륨 용량, 디스크 온도·건강(SMART)."""
+    try:
+        return dsm.fmt(await dsm.status())
+    except dsm.DsmError as e:
+        return f"❌ {e}"
+    except Exception as e:  # noqa: BLE001
+        return f"❌ DSM에 연결하지 못했어요 ({settings.dsm_url}): {e}"
+
+
+# ---- 유튜브 -------------------------------------------------------------------
+
+
+@mcp.tool()
+async def youtube_search(query: str, count: int = 8) -> str:
+    """유튜브 영상을 검색합니다 (제목, 채널, 길이, 조회수). 리뷰 영상을 찾은 뒤 youtube_transcript 로 내용을 읽으세요.
+
+    Args:
+        query: 검색어 (예: "로보락 S8 리뷰 단점")
+        count: 결과 수 (최대 20)
+    """
+    try:
+        items = await youtube.search(query, max(1, min(count, 20)))
+    except Exception as e:  # noqa: BLE001
+        return f"❌ 유튜브 검색 실패: {e}"
+    _remember("youtube", query, items)
+    if not items:
+        return "결과가 없어요."
+    return "\n".join(
+        f"{i}. [{v['title']}]({v['url']}) — {v['channel']} · {v['length']} · {v['views']} · {v['published']}"
+        for i, v in enumerate(items, 1)
+    )
+
+
+@mcp.tool()
+async def youtube_transcript(url: str, max_chars: int = 20000) -> str:
+    """유튜브 영상의 자막(대본)을 30초 단위 타임스탬프와 함께 가져옵니다. 이걸 읽고 핵심만 요약해 주세요.
+    광고/협찬 언급, 장점·단점, 결론을 특히 챙겨서 요약하고 중요한 부분은 [분:초]를 달아 주세요.
+
+    Args:
+        url: 유튜브 영상 주소
+        max_chars: 최대 글자 수
+    """
+    try:
+        t = await youtube.transcript(url, max(1000, min(max_chars, 60000)))
+    except youtube.YoutubeError as e:
+        return f"❌ {e}"
+    except Exception as e:  # noqa: BLE001
+        return f"❌ 자막을 가져오지 못했어요: {e}"
+    _remember("youtube_transcript", t["title"] or t["url"], [{"title": t["title"], "url": t["url"]}])
+    head = f"# {t['title']}\n{t['channel']} · {t['url']} · 자막 언어 {t['lang']}"
+    tail = f"\n\n…(전체 {t['length']:,}자 중 일부)" if t["truncated"] else ""
+    return head + "\n\n" + t["text"] + tail
+
+
+# ---- 사진 정리 ----------------------------------------------------------------
+
+
+async def _photo(fn, *a, **kw) -> str:
+    import asyncio as _a
+
+    try:
+        return await _a.to_thread(fn, *a, **kw)
+    except photos.PhotoError as e:
+        return f"❌ {e}"
+
+
+@mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
+async def photo_organize_plan(
+    folder: str = "",
+    dest_folder: str = "",
+    folder_format: str = "{year}/{year}-{month}",
+    rename: bool = False,
+    recursive: bool = True,
+) -> str:
+    """사진·동영상을 촬영 날짜별 폴더로 정리하는 '계획'을 만듭니다. 이 단계에서는 파일을 하나도 바꾸지 않습니다.
+    촬영일은 EXIF → 파일 이름(예: 20231225_123456) → 수정 시각 순으로 판단합니다.
+
+    결과를 사용자에게 보여주고, 승인받은 뒤에만 photo_apply 를 호출하세요.
+
+    Args:
+        folder: 정리할 폴더 (사진 폴더 기준, 예: "/정리안됨" 또는 "/MobileBackup")
+        dest_folder: 옮겨 넣을 폴더 (비우면 folder 안에)
+        folder_format: 폴더 모양. {year},{month},{day} 사용 (예: "{year}/{year}-{month}", "{year}/{month}/{day}")
+        rename: True면 파일 이름도 "20231225_123456.jpg" 형식으로 바꿈
+        recursive: 하위 폴더까지 포함
+    """
+    def run():
+        return photos.fmt_plan(photos.plan_organize(folder, dest_folder, folder_format, rename, recursive))
+
+    return await _photo(run)
+
+
+@mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
+async def photo_find_duplicates(folder: str = "") -> str:
+    """내용이 완전히 같은 사진·동영상(바이트 단위 동일)을 찾아, 하나만 남기고 나머지를 '_중복확인' 폴더로 옮기는 '계획'을 만듭니다.
+    파일은 바꾸지 않으며, 절대 지우지 않습니다. 사용자 승인 후 photo_apply 로 실행하세요.
+
+    Args:
+        folder: 검사할 폴더 (비우면 사진 폴더 전체, 파일이 많으면 오래 걸려요)
+    """
+    return await _photo(lambda: photos.fmt_plan(photos.plan_duplicates(folder)))
+
+
+@mcp.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False))
+async def photo_apply(plan_id: str) -> str:
+    """사용자가 승인한 사진 정리 계획을 실행합니다 (파일 이동/이름 변경만, 삭제 없음). 실행 기록이 남아 photo_undo 로 되돌릴 수 있습니다.
+
+    반드시 photo_organize_plan 이나 photo_find_duplicates 결과를 사용자에게 보여주고 명시적으로 승인받은 뒤에만 호출하세요.
+
+    Args:
+        plan_id: 계획 번호
+    """
+    def run():
+        r = photos.apply(plan_id)
+        msg = f"✅ 계획 #{r['id']} 실행: {r['moved']:,}개 옮김."
+        if r["skipped"]:
+            msg += f"\n건너뜀 {len(r['skipped'])}개 (예: {r['skipped'][0]['src']} — {r['skipped'][0]['reason']})"
+        return msg + f"\n되돌리려면 photo_undo(plan_id='{plan_id}'). Synology Photos는 몇 분 뒤 자동으로 다시 인식해요."
+
+    return await _photo(run)
+
+
+@mcp.tool()
+async def photo_undo(plan_id: str) -> str:
+    """실행한 사진 정리 계획을 되돌려 파일을 원래 자리로 옮깁니다.
+
+    Args:
+        plan_id: 되돌릴 계획 번호
+    """
+    def run():
+        r = photos.undo(plan_id)
+        msg = f"↩️ 계획 #{r['id']} 되돌림: {r['restored']:,}개 원위치."
+        if r["failed"]:
+            msg += f"\n실패 {len(r['failed'])}개 (예: {r['failed'][0]['dst']} — {r['failed'][0]['reason']})"
+        return msg
+
+    return await _photo(run)
+
+
+# ---- 2단계: 네이버 블로그 댓글 (ENABLE_COMMENTS=true 일 때만 도구가 보임) ----------
+
+COMMENT_GUIDE = (
+    "댓글 작성 규칙: 글 내용을 실제로 읽은 티가 나는 구체적인 한두 문장, 300자 이하, 링크·홍보·연락처 금지, "
+    "복붙 같은 일반 문구(잘 보고 갑니다 등) 금지. 반드시 사용자에게 초안을 보여주고 수정/승인을 받은 뒤에만 "
+    "comment_post 를 호출하세요. 여러 글에 한꺼번에 다는 것은 금지입니다."
+)
+
+
+async def comment_preview(url: str, text: str) -> str:
+    """네이버 블로그 글에 달 댓글 초안을 점검하고 확인 코드를 발급합니다. 실제로 게시하지는 않습니다.
+
+    먼저 read_page 로 글을 읽고 초안을 쓴 뒤 이 도구로 점검하세요. 결과의 초안을 사용자에게 그대로 보여주고
+    "이대로 달까요?" 라고 물어 승인을 받으세요.
+
+    Args:
+        url: 네이버 블로그 글 주소
+        text: 댓글 초안 (300자 이하, 링크 금지)
+    """
+    try:
+        pv = comments.preview(url, text)
+    except comments.CommentError as e:
+        return f"❌ {e}"
+    return (
+        f"댓글 미리보기 (아직 게시 안 됨)\n글: https://blog.naver.com/{pv['blog_id']}/{pv['log_no']}\n"
+        f"내용: {pv['text']}\n확인 코드: {pv['code']} (15분 유효)\n\n"
+        "사용자가 승인하면 같은 url, text, 확인 코드로 comment_post 를 호출하세요. " + COMMENT_GUIDE
+    )
+
+
+async def comment_post(url: str, text: str, confirm_code: str) -> str:
+    """사용자가 승인한 댓글을 네이버 블로그에 실제로 게시합니다. 한 번에 한 건만.
+
+    반드시 comment_preview 결과를 사용자에게 보여주고 명시적으로 승인받은 뒤에만 호출하세요.
+
+    Args:
+        url: comment_preview 때와 같은 글 주소
+        text: comment_preview 때와 같은 댓글 내용
+        confirm_code: comment_preview 가 준 확인 코드
+    """
+    try:
+        r = await comments.post(confirm_code, url, text)
+    except comments.CommentError as e:
+        return f"❌ {e}"
+    return f"✅ 댓글을 달았어요: {r['url']}"
+
+
+async def comment_history(days: int = 7) -> str:
+    """최근 단 댓글 기록과 남은 하루 한도를 보여줍니다.
+
+    Args:
+        days: 며칠치 기록을 볼지
+    """
+    import datetime as _dt
+
+    h = comments.history(days)
+    today = len(comments.history(1))
+    lines = [f"최근 {days}일 댓글 {len(h)}건 · 오늘 {today}/{settings.comment_daily_limit}"]
+    for x in h[-30:]:
+        t = _dt.datetime.fromtimestamp(x["ts"]).strftime("%m-%d %H:%M")
+        lines.append(f"- {t} https://blog.naver.com/{x['blog_id']}/{x['log_no']} — {x['text']}")
+    return "\n".join(lines)
+
+
+async def naver_login_status() -> str:
+    """저장된 네이버 로그인 쿠키가 아직 유효한지 확인합니다."""
+    try:
+        r = await comments.login_status()
+    except Exception as e:  # noqa: BLE001
+        return f"확인 실패: {e}"
+    return "✅ 네이버 로그인 유지 중" if r["logged_in"] else f"❌ 로그인 안 됨 ({r.get('reason', '쿠키 만료 가능')})"
+
+
+if settings.enable_comments:
+    mcp.tool(annotations=ToolAnnotations(read_only_hint=True))(comment_preview)
+    mcp.tool(
+        annotations=ToolAnnotations(destructive_hint=False, idempotent_hint=False, open_world_hint=True, read_only_hint=False)
+    )(comment_post)
+    mcp.tool(annotations=ToolAnnotations(read_only_hint=True))(comment_history)
+    mcp.tool(annotations=ToolAnnotations(read_only_hint=True))(naver_login_status)
 
 
 @mcp.custom_route("/health", methods=["GET"])
@@ -172,6 +617,18 @@ def build_app():
         json_response=True,
         host=settings.host,
     )
+    orig = app.router.lifespan_context
+
+    @asynccontextmanager
+    async def lifespan(a):
+        task = asyncio.create_task(pricewatch.loop())
+        try:
+            async with orig(a) as state:
+                yield state
+        finally:
+            task.cancel()
+
+    app.router.lifespan_context = lifespan
     if not settings.auth_token:
         log.warning("MCP_AUTH_TOKEN이 비어 있어요! 외부에 공개하기 전에 꼭 설정하세요.")
     return SecretPathAuth(app, settings.auth_token)

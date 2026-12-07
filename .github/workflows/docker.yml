@@ -56,7 +56,7 @@ jobs:
         run: |
           IMG=ghcr.io/${{ github.repository }}:sha-$(git rev-parse --short HEAD)
           IMG=$(echo "$IMG" | tr '[:upper:]' '[:lower:]')
-          docker run -d --name t -p 8000:8000 -e MCP_AUTH_TOKEN=ci-secret "$IMG"
+          docker run -d --name mcp-smoke -p 8000:8000 -e MCP_AUTH_TOKEN=ci-secret "$IMG"
           for i in $(seq 1 30); do curl -sf localhost:8000/health && break; sleep 1; done
           H=(-H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -H 'MCP-Protocol-Version: 2025-06-18')
           curl -sf -X POST localhost:8000/mcp/ci-secret "${H[@]}" \
@@ -65,4 +65,4 @@ jobs:
           curl -sf -X POST localhost:8000/mcp/ci-secret "${H[@]}" \
             -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read_page","arguments":{"url":"https://example.com","use_browser":true}}}' \
             | tee /dev/stderr | grep -q "Example Domain"
-          docker logs t
+          docker logs mcp-smoke

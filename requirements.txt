@@ -5,3 +5,6 @@ trafilatura>=2.0
 beautifulsoup4>=4.12
 lxml>=5.0
 uvicorn>=0.30
+youtube-transcript-api>=1.2,<2
+pillow>=11
+pillow-heif>=0.20
