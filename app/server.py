@@ -180,13 +180,23 @@ async def naver_api_check() -> str:
         out.append(f"✅ 쇼핑 가격 검색(최저가 추적): 정상 ({items[0]['source']}, {len(items)}건)")
     except Exception as e:  # noqa: BLE001
         out.append(f"❌ 쇼핑 검색(최저가 추적): {naver.explain_api_error(e) if hasattr(e, 'response') else e}")
+    from . import tavily
+
+    if tavily.configured():
+        try:
+            items = await tavily.search("네이버 블로그 후기", 1)
+            out.append(f"✅ Tavily 웹 검색: 정상 ({len(items)}건, 네이버가 막히면 대신 씀)")
+        except Exception as e:  # noqa: BLE001
+            out.append(f"❌ Tavily 웹 검색: {e}")
+    else:
+        out.append("ℹ️ Tavily 키 없음 (웹 검색은 DuckDuckGo로)")
     return "\n".join(out)
 
 
 @mcp.tool()
 @needs("research")
 async def web_search(query: str, count: int = 10) -> str:
-    """일반 웹 검색(DuckDuckGo) 결과 목록을 가져옵니다. 해외 사이트나 공식 홈페이지를 찾을 때 쓰세요.
+    """일반 웹 검색(Tavily 키가 있으면 Tavily, 없으면 DuckDuckGo) 결과 목록을 가져옵니다. 해외 사이트나 공식 홈페이지를 찾을 때 쓰세요.
 
     Args:
         query: 검색어
@@ -1049,7 +1059,8 @@ if OAUTH:
 
 @mcp.custom_route("/health", methods=["GET"])
 async def health(_: Request):
-    return JSONResponse({"ok": True, "naver_api": settings.has_naver_api, "gemini": bool(settings.gemini_api_key)})
+    return JSONResponse({"ok": True, "naver_api": settings.has_naver_api, "gemini": bool(settings.gemini_api_key),
+                         "tavily": bool(settings.tavily_api_key)})
 
 
 class SecretPathAuth:

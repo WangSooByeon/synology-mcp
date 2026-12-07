@@ -250,4 +250,29 @@ async def search(kind: Kind, query: str, display: int = 10, sort: str = "sim") -
             log.warning("네이버 API 실패(%s), 브라우저로 재시도: %s", kind, why)
             if kind not in _SEARCH_URL and kind != "shop":
                 raise RuntimeError(f"네이버 검색 API 오류: {why}") from e
-    return await search_browser(kind, query, display)
+    try:
+        items = await search_browser(kind, query, display)
+        if items or kind not in _TAVILY_DOMAINS:
+            return items
+        err: Exception | None = None
+    except Exception as e:  # noqa: BLE001
+        if kind not in _TAVILY_DOMAINS:
+            raise
+        err = e
+    # 네이버 화면도 막히면 Tavily로 네이버 블로그/카페/뉴스만 골라 검색
+    from . import tavily
+
+    if not tavily.configured():
+        if err:
+            raise err
+        return []
+    log.warning("네이버 %s 화면 검색 실패, Tavily로: %s", kind, err)
+    return await tavily.search(query, display, domains=_TAVILY_DOMAINS[kind],
+                               topic="news" if kind == "news" else "general", source=f"naver_{kind}")
+
+
+_TAVILY_DOMAINS = {
+    "blog": ["blog.naver.com", "m.blog.naver.com"],
+    "cafe": ["cafe.naver.com"],
+    "news": ["n.news.naver.com", "news.naver.com"],
+}

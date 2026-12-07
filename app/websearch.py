@@ -48,6 +48,18 @@ def parse_ddg(html: str, limit: int) -> list[dict]:
 
 
 async def search(query: str, limit: int = 10, region: str = "kr-kr") -> list[dict]:
+    """Tavily 키가 있으면 Tavily 먼저, 실패하면 DuckDuckGo."""
+    from . import tavily
+
+    if tavily.configured():
+        try:
+            res = await tavily.search(query, limit)
+            if res:
+                return res
+        except Exception as e:  # noqa: BLE001
+            import logging
+
+            logging.getLogger(__name__).warning("Tavily 실패, DuckDuckGo로: %s", e)
     data = {"q": query, "kl": region}
     try:
         async with httpx.AsyncClient(
