@@ -1,0 +1,46 @@
+"""환경 변수 설정."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+
+
+def _int(name: str, default: int) -> int:
+    try:
+        return int(os.environ.get(name, default))
+    except ValueError:
+        return default
+
+
+@dataclass(frozen=True)
+class Settings:
+    # MCP 접속 비밀 키. 설정하면 /mcp/<키> 경로 또는 Authorization: Bearer <키> 로만 접속 가능.
+    auth_token: str = field(default_factory=lambda: os.environ.get("MCP_AUTH_TOKEN", "").strip())
+    host: str = field(default_factory=lambda: os.environ.get("MCP_HOST", "0.0.0.0"))
+    port: int = field(default_factory=lambda: _int("MCP_PORT", 8000))
+    transport: str = field(default_factory=lambda: os.environ.get("MCP_TRANSPORT", "http"))
+
+    # 네이버 검색 API (https://developers.naver.com 에서 무료 발급). 없으면 브라우저로 검색 화면을 읽음.
+    naver_client_id: str = field(default_factory=lambda: os.environ.get("NAVER_CLIENT_ID", "").strip())
+    naver_client_secret: str = field(default_factory=lambda: os.environ.get("NAVER_CLIENT_SECRET", "").strip())
+
+    # 동시에 여는 브라우저 탭 수 (DS918+ 기준 4 권장)
+    max_pages: int = field(default_factory=lambda: _int("MAX_BROWSER_PAGES", 4))
+    # 비워두면 Playwright 내장 Chromium 사용
+    browser_path: str = field(default_factory=lambda: os.environ.get("BROWSER_PATH", "").strip())
+    page_timeout_ms: int = field(default_factory=lambda: _int("PAGE_TIMEOUT_MS", 20000))
+    user_agent: str = field(
+        default_factory=lambda: os.environ.get(
+            "USER_AGENT",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        )
+    )
+
+    @property
+    def has_naver_api(self) -> bool:
+        return bool(self.naver_client_id and self.naver_client_secret)
+
+
+settings = Settings()

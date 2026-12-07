@@ -1,0 +1,138 @@
+"""웹 페이지 본문 추출. 가벼운 HTTP 요청을 먼저 시도하고, 부족하면 헤드리스 브라우저로 연다."""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from urllib.parse import parse_qs, urlparse
+
+import httpx
+import trafilatura
+from bs4 import BeautifulSoup
+
+from .browser import pool
+from .config import settings
+from .text import clean_text, sponsorship
+
+log = logging.getLogger(__name__)
+
+MIN_TEXT = 300  # 이보다 짧으면 브라우저로 다시 시도
+
+_BLOG_PATH = re.compile(r"^/([A-Za-z0-9_\-]+)/(\d{6,})")
+# 네이버 블로그 본문 컨테이너 (스마트에디터 ONE / 2.0 / 구버전)
+_NAVER_BLOG_SELECTORS = [".se-main-container", "#postViewArea", ".post_ct", "#viewTypeSelector"]
+
+
+def naver_blog_mobile_url(url: str) -> str | None:
+    """blog.naver.com 주소를 iframe 없는 모바일 주소로 바꾼다."""
+    p = urlparse(url)
+    if not p.netloc.endswith("blog.naver.com"):
+        return None
+    m = _BLOG_PATH.match(p.path)
+    if m:
+        return f"https://m.blog.naver.com/{m.group(1)}/{m.group(2)}"
+    q = parse_qs(p.query)
+    if "blogId" in q and "logNo" in q:
+        return f"https://m.blog.naver.com/{q['blogId'][0]}/{q['logNo'][0]}"
+    return None
+
+
+def _naver_blog_text(html: str) -> tuple[str, str]:
+    soup = BeautifulSoup(html, "lxml")
+    title = ""
+    for sel in (".se-title-text", ".tit_h3", "h3.se_textarea", "title"):
+        el = soup.select_one(sel)
+        if el and el.get_text(strip=True):
+            title = el.get_text(" ", strip=True)
+            break
+    for sel in _NAVER_BLOG_SELECTORS:
+        el = soup.select_one(sel)
+        if el:
+            for bad in el.select("script, style, .se-oglink-info, .se-map-info"):
+                bad.decompose()
+            paras = [p.get_text(" ", strip=True) for p in el.select("p, .se-text-paragraph, li")]
+            text = "\n".join(t for t in paras if t) or el.get_text("\n", strip=True)
+            return title, clean_text(text)
+    return title, ""
+
+
+def _generic_text(html: str, url: str) -> tuple[str, str, str]:
+    raw = trafilatura.extract(
+        html,
+        url=url,
+        output_format="json",
+        with_metadata=True,
+        include_comments=False,
+        include_tables=True,
+        favor_recall=True,
+    )
+    if not raw:
+        return "", "", ""
+    d = json.loads(raw)
+    return d.get("title") or "", d.get("date") or "", clean_text(d.get("text") or "")
+
+
+def _extract(url: str, html: str) -> dict:
+    if "blog.naver.com" in urlparse(url).netloc:
+        title, text = _naver_blog_text(html)
+        if text:
+            return {"title": title, "date": "", "text": text}
+    title, date, text = _generic_text(html, url)
+    return {"title": title, "date": date, "text": text}
+
+
+async def _http_get(url: str) -> tuple[str, str] | None:
+    try:
+        async with httpx.AsyncClient(
+            timeout=10,
+            follow_redirects=True,
+            headers={"User-Agent": settings.user_agent, "Accept-Language": "ko-KR,ko;q=0.9"},
+        ) as c:
+            r = await c.get(url)
+            if r.status_code >= 400 or "html" not in r.headers.get("content-type", "html"):
+                return None
+            return str(r.url), r.text
+    except Exception as e:  # noqa: BLE001
+        log.debug("http get 실패 %s: %s", url, e)
+        return None
+
+
+async def read(url: str, use_browser: bool | None = None, max_chars: int = 8000) -> dict:
+    """페이지를 읽어 {url, title, date, text, sponsored, ...}를 돌려준다."""
+    target = naver_blog_mobile_url(url) or url
+    result: dict | None = None
+    via = "http"
+
+    if use_browser is not True:
+        got = await _http_get(target)
+        if got:
+            final, html = got
+            result = _extract(final, html)
+
+    if result is None or (use_browser is None and len(result["text"]) < MIN_TEXT):
+        wait = ".se-main-container" if "blog.naver.com" in target else None
+        try:
+            final, html = await pool.get_html(target, wait_selector=wait)
+            browsed = _extract(final, html)
+            if result is None or len(browsed["text"]) > len(result["text"]):
+                result, via = browsed, "browser"
+        except Exception:
+            if result is None:
+                raise
+            log.info("브라우저 열기 실패, HTTP 결과 사용: %s", url)
+
+    text = result["text"]
+    info = sponsorship(text)
+    if "cafe.naver.com" in url and len(text) < MIN_TEXT:
+        text += "\n\n(네이버 카페 글은 로그인/가입이 필요한 경우가 많아 본문을 못 읽었을 수 있어요.)"
+    return {
+        "url": url,
+        "title": result["title"],
+        "date": result["date"],
+        "text": text[:max_chars],
+        "truncated": len(text) > max_chars,
+        "length": len(text),
+        "via": via,
+        **info,
+    }

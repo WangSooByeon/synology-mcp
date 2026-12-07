@@ -1,0 +1,25 @@
+# 시놀로지 Container Manager > 프로젝트 > 생성 에서 이 파일을 그대로 붙여넣으면 됩니다.
+services:
+  naver-mcp:
+    # GitHub Actions가 만들어 둔 이미지를 받아옵니다 (NAS에서 빌드할 필요 없음).
+    # 직접 빌드하려면 아래 image 줄을 지우고 "build: ." 를 쓰세요.
+    image: ghcr.io/wangsoobyeon/synology-mcp:latest
+    container_name: naver-mcp
+    restart: unless-stopped
+    ports:
+      - "8765:8000"
+    env_file: .env
+    shm_size: "1gb"
+    mem_limit: 3g
+
+  # (선택) 공유기 포트포워딩 없이 외부 HTTPS 주소를 만들고 싶을 때: Cloudflare Tunnel
+  # .env 에 CLOUDFLARE_TUNNEL_TOKEN 을 넣고 아래 주석을 풀면 됩니다.
+  # cloudflared:
+  #   image: cloudflare/cloudflared:latest
+  #   container_name: naver-mcp-tunnel
+  #   restart: unless-stopped
+  #   command: tunnel --no-autoupdate run
+  #   environment:
+  #     - TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_TOKEN}
+  #   depends_on:
+  #     - naver-mcp
