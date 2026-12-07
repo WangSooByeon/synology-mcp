@@ -9,9 +9,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /srv
 
 COPY requirements.txt .
-RUN pip install -r requirements.txt \
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends libatomic1 fonts-noto-cjk tzdata \
+ && pip install -r requirements.txt \
  && playwright install --with-deps chromium \
- && apt-get update && apt-get install -y --no-install-recommends fonts-noto-cjk tzdata \
  && rm -rf /var/lib/apt/lists/*
 
 COPY app ./app
