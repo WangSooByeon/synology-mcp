@@ -10,4 +10,4 @@ def test_oauth_flow(tmp_path):
     root = Path(__file__).resolve().parent.parent
     r = subprocess.run([sys.executable, "tests/oauth_flow.py"], cwd=root, env=env | {"PYTHONPATH": str(root)},
                        capture_output=True, text=True, timeout=120)
-    assert "OAUTH_FLOW_OK" in r.stdout, r.stdout[-3000:] + r.stderr[-5000:]
+    assert "OAUTH_FLOW_OK" in r.stdout and "CIMD_OK" in r.stdout, r.stdout[-3000:] + r.stderr[-5000:]

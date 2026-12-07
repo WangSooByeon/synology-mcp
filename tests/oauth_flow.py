@@ -91,6 +91,41 @@ def main():
     print("OAUTH_FLOW_OK")
 
 
+
+
+def cimd_check():
+    """client_id 가 URL인 경우(CIMD) 전체 흐름."""
+    from app import oauth
+
+    url = "https://claude.ai/oauth/mcp-oauth-client-metadata"
+
+    async def fake_fetch(u):
+        assert u == url
+        return {"client_id": url, "client_name": "Claude", "redirect_uris": ["https://claude.ai/api/mcp/auth_callback"],
+                "token_endpoint_auth_method": "none", "grant_types": ["authorization_code", "refresh_token"]}
+
+    oauth.fetch_cimd = fake_fetch
+    with TestClient(build_app(), base_url="http://localhost") as c:
+        meta = c.get("/.well-known/oauth-authorization-server").json()
+        assert meta["client_id_metadata_document_supported"] is True and "none" in meta["token_endpoint_auth_methods_supported"]
+        verifier = secrets.token_urlsafe(48)
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+        r = c.get("/authorize", params={"response_type": "code", "client_id": url,
+                                        "redirect_uri": "https://claude.ai/api/mcp/auth_callback",
+                                        "code_challenge": challenge, "code_challenge_method": "S256", "state": "s"},
+                  follow_redirects=False)
+        assert r.status_code == 302, r.text
+        rid = parse_qs(urlparse(r.headers["location"]).query)["req"][0]
+        ok = c.post("/login", data={"req": rid, "username": "admin", "password": "owner-pass-123"}, follow_redirects=False)
+        code = parse_qs(urlparse(ok.headers["location"]).query)["code"][0]
+        tok = c.post("/token", data={"grant_type": "authorization_code", "code": code, "client_id": url,
+                                     "redirect_uri": "https://claude.ai/api/mcp/auth_callback", "code_verifier": verifier})
+        assert tok.status_code == 200, tok.text
+        assert "주인" in call(c, tok.json()["access_token"], "whoami")
+    print("CIMD_OK")
+
+
 if __name__ == "__main__":
     main()
+    cimd_check()
     sys.exit(0)

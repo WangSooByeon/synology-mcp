@@ -54,16 +54,53 @@ def _c():
     return c
 
 
+async def fetch_cimd(url: str) -> dict:
+    import httpx
+
+    async with httpx.AsyncClient(timeout=8, follow_redirects=False) as c:
+        r = await c.get(url, headers={"Accept": "application/json"})
+        r.raise_for_status()
+        if len(r.content) > 20000:
+            raise ValueError("too large")
+        return r.json()
+
+
 class Provider:
     def __init__(self) -> None:
         self.pending: dict[str, dict] = {}
         self.codes: dict[str, AuthorizationCode] = {}
         self.fails: dict[str, deque] = defaultdict(deque)
+        self.cimd_cache: dict[str, tuple[float, OAuthClientInformationFull]] = {}
 
     # ---- 클라이언트 등록 ----
     async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
+        if client_id.startswith("https://"):
+            return await self._cimd_client(client_id)
         row = _c().execute("SELECT info FROM oauth_clients WHERE client_id=?", (client_id,)).fetchone()
         return OAuthClientInformationFull.model_validate_json(row["info"]) if row else None
+
+    async def _cimd_client(self, url: str) -> OAuthClientInformationFull | None:
+        """Client ID Metadata Document: client_id 가 URL이면 그 주소의 JSON을 읽어 클라이언트로 쓴다 (Claude 기본 방식)."""
+        cached = self.cimd_cache.get(url)
+        if cached and time.time() - cached[0] < 3600:
+            return cached[1]
+        try:
+            doc = await fetch_cimd(url)
+        except Exception:  # noqa: BLE001
+            return None
+        if doc.get("client_id") != url or not doc.get("redirect_uris"):
+            return None
+        info = OAuthClientInformationFull(
+            client_id=url,
+            client_name=doc.get("client_name") or "",
+            redirect_uris=doc["redirect_uris"],
+            token_endpoint_auth_method="none",
+            grant_types=doc.get("grant_types") or ["authorization_code", "refresh_token"],
+            response_types=doc.get("response_types") or ["code"],
+            scope=doc.get("scope"),
+        )
+        self.cimd_cache[url] = (time.time(), info)
+        return info
 
     async def register_client(self, client_info: OAuthClientInformationFull) -> None:
         _c().execute(
