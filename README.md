@@ -37,7 +37,7 @@ Claude나 Gemini가 **네이버 블로그·쇼핑·웹을 직접 검색하고 �
 없어도 블로그·웹·뉴스·카페는 브라우저로 검색되지만, 있으면 훨씬 빠르고 안정적이고 지식iN도 됩니다. 지금은 무료예요.
 
 2026년 7월부터 네이버 개발자센터에서는 검색 API를 새로 신청할 수 없어서(“신규 등록할 수 없는 API”), **네이버 API HUB**(네이버클라우드)에서 키를 받아요.
-1. 네이버클라우드 플랫폼의 [NAVER API HUB](https://www.ncloud.com/product/applicationService/naverApiHub) 페이지 → **신청하기**
+1. [네이버클라우드](https://www.ncloud.com)에서 **NAVER API HUB** 상품 페이지를 찾아 **신청하기**
 2. 회원가입(이메일) → 실명 인증 → **결제 수단 등록**(카드, 지금은 무료라 돈은 안 나가요)
 3. API HUB 콘솔 → **+ 서비스 이용 신청** → 약관 동의
 4. **+ Application 등록** → API에서 **검색(Search)** 선택, 이름은 영문(예: `synomcp`)
