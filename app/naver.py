@@ -59,6 +59,25 @@ def _normalize(kind: str, item: dict) -> dict:
     return out
 
 
+def explain_api_error(e: Exception) -> str:
+    """네이버 검색 API 오류를 쉬운 말로."""
+    if isinstance(e, httpx.HTTPStatusError):
+        code, body = e.response.status_code, e.response.text[:300]
+        try:
+            j = e.response.json()
+            ec, msg = str(j.get("errorCode", "")), j.get("errorMessage", "")
+        except ValueError:
+            ec, msg = "", body
+        if code == 401 or ec == "024":
+            return f"키가 틀렸어요 (Client ID/Secret 확인, {ec} {msg})"
+        if code == 403:
+            return f"이 앱에 '검색' API 사용 권한이 없어요. 네이버 개발자센터 → 내 애플리케이션 → API 설정에서 '검색'을 추가하세요 ({ec} {msg})"
+        if code == 429 or ec == "010":
+            return f"하루 사용량(검색 25,000회)을 넘었어요. 자정(한국시간)에 풀려요 ({ec} {msg})"
+        return f"HTTP {code}: {ec} {msg}"
+    return f"{type(e).__name__}: {e}"
+
+
 async def search_api(kind: Kind, query: str, display: int = 10, sort: str = "sim") -> list[dict]:
     params = {"query": query, "display": max(1, min(display, 100)), "start": 1}
     if kind in ("blog", "news", "cafe", "kin", "shop"):
@@ -133,5 +152,8 @@ async def search(kind: Kind, query: str, display: int = 10, sort: str = "sim") -
         try:
             return await search_api(kind, query, display, sort)
         except Exception as e:  # noqa: BLE001
-            log.warning("네이버 API 실패(%s), 브라우저로 재시도: %s", kind, e)
+            why = explain_api_error(e)
+            log.warning("네이버 API 실패(%s), 브라우저로 재시도: %s", kind, why)
+            if kind not in _SEARCH_URL:
+                raise RuntimeError(f"네이버 검색 API 오류: {why}") from e
     return await search_browser(kind, query, display)

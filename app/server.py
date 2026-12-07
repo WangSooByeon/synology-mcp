@@ -135,7 +135,10 @@ async def naver_search(
         count: 결과 수 (최대 50)
         sort: sim(정확도), date(최신순). 쇼핑은 asc(낮은 가격순), dsc(높은 가격순)도 가능
     """
-    items = await naver.search(kind, query, max(1, min(count, 50)), sort)
+    try:
+        items = await naver.search(kind, query, max(1, min(count, 50)), sort)
+    except Exception as e:  # noqa: BLE001
+        return f"❌ 네이버 {kind} 검색 실패: {e}\n원인을 보려면 naver_api_check 를 실행하세요."
     _remember(f"naver_{kind}", query, items)
     if not items:
         return f"'{query}' 네이버 {kind} 검색 결과가 없어요."
@@ -151,6 +154,25 @@ async def naver_search(
         if it.get("snippet"):
             lines.append(f"   {truncate(it['snippet'], 200)}")
     return "\n".join(lines)
+
+
+@mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
+@needs("research")
+async def naver_api_check() -> str:
+    """네이버 검색 API 키가 잘 작동하는지, 막혔다면 왜 막혔는지(키 오류·권한·하루 한도) 확인합니다.
+    검색이 '막혔다', '실패했다'고 나올 때 먼저 실행하세요."""
+    if not settings.has_naver_api:
+        return "⚠️ 네이버 API 키가 설정돼 있지 않아요. 블로그·웹·뉴스·카페는 브라우저로 대신 검색하지만, 쇼핑·지식iN·최저가 추적은 키가 필요해요."
+    out = []
+    for kind in ("blog", "shop"):
+        try:
+            items = await naver.search_api(kind, "테스트", 1)
+            out.append(f"✅ {kind}: 정상 ({len(items)}건)")
+        except Exception as e:  # noqa: BLE001
+            out.append(f"❌ {kind}: {naver.explain_api_error(e)}")
+    if any(x.startswith("❌") for x in out):
+        out.append("\n블로그·웹·뉴스·카페 검색은 API가 막혀도 브라우저로 대신 검색해요 (조금 느림). 쇼핑·지식iN·최저가 추적은 API가 풀려야 돼요.")
+    return "\n".join(out)
 
 
 @mcp.tool()

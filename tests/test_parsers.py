@@ -48,3 +48,17 @@ def test_sponsorship():
     r = sponsorship("내돈내산 솔직 후기입니다")
     assert not r["sponsored"] and r["genuine_signals"]
     assert not sponsorship("그냥 평범한 글")["sponsored"]
+
+
+def test_explain_naver_api_error():
+    import httpx
+
+    from app import naver
+
+    def err(code, body):
+        req = httpx.Request("GET", "https://openapi.naver.com/v1/search/blog.json")
+        return httpx.HTTPStatusError("x", request=req, response=httpx.Response(code, json=body, request=req))
+
+    assert "하루" in naver.explain_api_error(err(429, {"errorCode": "010", "errorMessage": "Rate limit"}))
+    assert "권한" in naver.explain_api_error(err(403, {"errorCode": "SE99", "errorMessage": "no"}))
+    assert "키가 틀렸" in naver.explain_api_error(err(401, {"errorCode": "024", "errorMessage": "auth"}))
