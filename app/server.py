@@ -176,17 +176,31 @@ async def web_search(query: str, count: int = 10) -> str:
 
 @mcp.tool()
 @needs("research")
-async def read_page(url: str, max_chars: int = 8000, use_browser: bool = False) -> str:
+async def read_page(url: str, max_chars: int = 8000, use_browser: bool = False, use_naver_login: bool = False) -> str:
     """웹 페이지(네이버 블로그 포함)를 열어 광고·메뉴를 뺀 본문만 가져옵니다. 협찬 표기도 알려줍니다.
+
+    네이버 웹소설·시리즈·카페처럼 로그인해야 보이는 네이버 페이지는 use_naver_login=True 로 주인의 네이버
+    로그인 상태로 엽니다 (주인만 가능). 계정이 볼 수 있는 내용(무료 회차, 구매·대여한 회차 등)만 읽히며,
+    유료 잠금을 우회하지 않습니다.
 
     Args:
         url: 읽을 페이지 주소
         max_chars: 최대 글자 수 (최대 30000)
         use_browser: True면 처음부터 헤드리스 브라우저로 엽니다 (자바스크립트로 그리는 페이지용)
+        use_naver_login: True면 주인 네이버 로그인으로 엽니다 (네이버 주소만, 주인 전용)
     """
     if not url.startswith(("http://", "https://")):
         return "http:// 또는 https:// 로 시작하는 주소를 주세요."
-    p = await extract.read(url, use_browser=True if use_browser else None, max_chars=max(500, min(max_chars, 30000)))
+    if use_naver_login:
+        try:
+            users.require("naver_login")
+        except PermissionError as e:
+            return f"🔒 {e}"
+    try:
+        p = await extract.read(url, use_browser=True if use_browser else None,
+                               max_chars=max(500, min(max_chars, 30000)), naver_login=use_naver_login)
+    except RuntimeError as e:
+        return f"❌ {e}"
     head = [f"# {p['title'] or url}", p["url"]]
     if p["date"]:
         head.append(f"작성일: {p['date']}")
@@ -195,6 +209,8 @@ async def read_page(url: str, max_chars: int = 8000, use_browser: bool = False) 
     elif p["genuine_signals"]:
         head.append(f"✅ {', '.join(p['genuine_signals'])}")
     body = p["text"] or "(본문을 찾지 못했어요. use_browser=True로 다시 시도해 보세요.)"
+    if not p["text"] and "naver.com" in url and not use_naver_login:
+        body += " 네이버 로그인이 필요한 페이지면 use_naver_login=True 로 다시 시도하세요."
     if p["truncated"]:
         body += f"\n\n…(전체 {p['length']:,}자 중 일부)"
     return "\n".join(head) + "\n\n" + body
@@ -746,7 +762,7 @@ async def comment_history(days: int = 7) -> str:
     return "\n".join(lines)
 
 
-@needs("comments")
+@needs("naver_login")
 async def naver_login_status() -> str:
     """저장된 네이버 로그인 쿠키가 아직 유효한지 확인합니다."""
     try:
@@ -756,13 +772,14 @@ async def naver_login_status() -> str:
     return "✅ 네이버 로그인 유지 중" if r["logged_in"] else f"❌ 로그인 안 됨 ({r.get('reason', '쿠키 만료 가능')})"
 
 
+mcp.tool(annotations=ToolAnnotations(read_only_hint=True))(naver_login_status)
+
 if settings.enable_comments:
     mcp.tool(annotations=ToolAnnotations(read_only_hint=True))(comment_preview)
     mcp.tool(
         annotations=ToolAnnotations(destructive_hint=False, idempotent_hint=False, open_world_hint=True, read_only_hint=False)
     )(comment_post)
     mcp.tool(annotations=ToolAnnotations(read_only_hint=True))(comment_history)
-    mcp.tool(annotations=ToolAnnotations(read_only_hint=True))(naver_login_status)
 
 
 # ---- 사용자 관리 (주인/관리자만) -------------------------------------------------

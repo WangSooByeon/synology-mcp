@@ -98,11 +98,42 @@ async def _http_get(url: str) -> tuple[str, str] | None:
         return None
 
 
-async def read(url: str, use_browser: bool | None = None, max_chars: int = 8000) -> dict:
-    """페이지를 읽어 {url, title, date, text, sponsored, ...}를 돌려준다."""
+def naver_cookies() -> list[dict]:
+    """.env 의 NAVER_COOKIES ("NID_AUT=...; NID_SES=...") → 브라우저 쿠키."""
+    out = []
+    for part in settings.naver_cookies.split(";"):
+        if "=" in part:
+            k, v = part.strip().split("=", 1)
+            out.append({"name": k.strip(), "value": v.strip(), "domain": ".naver.com", "path": "/"})
+    return out
+
+
+def _is_naver(url: str) -> bool:
+    host = urlparse(url).netloc.lower()
+    return host == "naver.com" or host.endswith(".naver.com")
+
+
+async def read(url: str, use_browser: bool | None = None, max_chars: int = 8000, naver_login: bool = False) -> dict:
+    """페이지를 읽어 {url, title, date, text, sponsored, ...}를 돌려준다.
+    naver_login=True 면 주인 네이버 로그인 상태(쿠키)로 브라우저에서 연다 (네이버 주소만)."""
     target = naver_blog_mobile_url(url) or url
     result: dict | None = None
     via = "http"
+
+    if naver_login:
+        if not settings.naver_cookies:
+            raise RuntimeError("네이버 로그인 정보(NAVER_COOKIES)가 NAS에 저장돼 있지 않아요.")
+        if not _is_naver(url):
+            raise RuntimeError("로그인 읽기는 네이버 주소(*.naver.com)에서만 쓸 수 있어요.")
+        final, html = await pool.get_html(url, cookies=naver_cookies(), settle_ms=2500)
+        result, via = _extract(final, html), "browser+naver_login"
+        if "nid.naver.com" in final:
+            raise RuntimeError("네이버 로그인이 풀렸어요. NAVER_COOKIES 를 새로 넣어 주세요.")
+        text = result["text"]
+        return {
+            "url": url, "title": result["title"], "date": result["date"], "text": text[:max_chars],
+            "truncated": len(text) > max_chars, "length": len(text), "via": via, **sponsorship(text),
+        }
 
     if use_browser is not True:
         got = await _http_get(target)

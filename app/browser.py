@@ -71,10 +71,13 @@ class BrowserPool:
             finally:
                 await ctx.close()
 
-    async def get_html(self, url: str, wait_selector: str | None = None) -> tuple[str, str]:
-        """URL을 열어 (최종 URL, HTML)을 돌려준다."""
-        async with self.page() as page:
+    async def get_html(self, url: str, wait_selector: str | None = None, cookies: list[dict] | None = None,
+                       settle_ms: int = 0) -> tuple[str, str]:
+        """URL을 열어 (최종 URL, HTML)을 돌려준다. cookies 를 주면 그 로그인 상태로 연다."""
+        async with self.page(cookies=cookies, block_assets=not cookies) as page:
             await page.goto(url, wait_until="domcontentloaded", timeout=settings.page_timeout_ms)
+            if settle_ms:
+                await page.wait_for_timeout(settle_ms)
             if wait_selector:
                 try:
                     await page.wait_for_selector(wait_selector, timeout=5000)

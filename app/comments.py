@@ -110,12 +110,9 @@ def preview(url: str, text: str) -> dict:
 
 
 def _cookies() -> list[dict]:
-    out = []
-    for part in settings.naver_cookies.split(";"):
-        if "=" in part:
-            k, v = part.strip().split("=", 1)
-            out.append({"name": k.strip(), "value": v.strip(), "domain": ".naver.com", "path": "/"})
-    return out
+    from .extract import naver_cookies
+
+    return naver_cookies()
 
 
 def comment_page_url(blog_id: str, log_no: str) -> str:
