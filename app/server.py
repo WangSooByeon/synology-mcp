@@ -189,8 +189,51 @@ async def naver_api_check() -> str:
         except Exception as e:  # noqa: BLE001
             out.append(f"❌ Tavily 웹 검색: {e}")
     else:
-        out.append("ℹ️ Tavily 키 없음 (웹 검색은 DuckDuckGo로)")
+        out.append("ℹ️ Tavily 키 없음")
+    from . import daum
+
+    if daum.configured():
+        try:
+            items = await daum.search("blog", "제주 맛집 후기", 1)
+            out.append(f"✅ 다음(카카오) 검색: 정상 ({len(items)}건, 네이버가 막히면 대신 씀)")
+        except Exception as e:  # noqa: BLE001
+            out.append(f"❌ 다음(카카오) 검색: {e}")
+        try:
+            await daum.places("서울역", 1)
+            out.append("✅ 카카오 장소 검색: 정상")
+        except Exception as e:  # noqa: BLE001
+            out.append(f"❌ 카카오 장소 검색: {e} (카카오 앱 설정에서 '카카오맵' 사용 설정을 켜 주세요)")
+    else:
+        out.append("ℹ️ 카카오 키 없음 (KAKAO_REST_KEY)")
     return "\n".join(out)
+
+
+@mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
+@needs("research")
+async def place_search(query: str, count: int = 10, near_lat: float = 0, near_lon: float = 0) -> str:
+    """카카오맵 장소 검색 (식당·카페·병원·가게 등). 주소·전화·카카오맵 링크를 줍니다.
+
+    Args:
+        query: 예) "강남역 돈까스", "제주 애월 카페"
+        count: 결과 수 (최대 15)
+        near_lat: 이 위도 근처부터 (선택)
+        near_lon: 이 경도 근처부터 (선택)
+    """
+    from . import daum
+
+    if not daum.configured():
+        return "❌ 카카오 REST API 키(KAKAO_REST_KEY)가 없어요."
+    try:
+        ps = await daum.places(query, count, x=near_lon or None, y=near_lat or None)
+    except daum.DaumError as e:
+        return f"❌ {e}"
+    if not ps:
+        return "결과가 없어요."
+    return "\n".join(
+        f"{i}. [{p['name']}]({p['url']}) · {p['category'].split(' > ')[-1]} · {p['address']}"
+        + (f" · {p['phone']}" if p["phone"] else "") + (f" · {p['distance_m']}m" if p["distance_m"] is not None else "")
+        for i, p in enumerate(ps, 1)
+    )
 
 
 @mcp.tool()
@@ -1060,7 +1103,7 @@ if OAUTH:
 @mcp.custom_route("/health", methods=["GET"])
 async def health(_: Request):
     return JSONResponse({"ok": True, "naver_api": settings.has_naver_api, "gemini": bool(settings.gemini_api_key),
-                         "tavily": bool(settings.tavily_api_key)})
+                         "tavily": bool(settings.tavily_api_key), "kakao": bool(settings.kakao_rest_key)})
 
 
 class SecretPathAuth:

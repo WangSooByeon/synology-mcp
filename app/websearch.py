@@ -48,7 +48,7 @@ def parse_ddg(html: str, limit: int) -> list[dict]:
 
 
 async def search(query: str, limit: int = 10, region: str = "kr-kr") -> list[dict]:
-    """Tavily 키가 있으면 Tavily 먼저, 실패하면 DuckDuckGo."""
+    """Tavily → 다음(카카오) → DuckDuckGo 순서."""
     from . import tavily
 
     if tavily.configured():
@@ -59,7 +59,18 @@ async def search(query: str, limit: int = 10, region: str = "kr-kr") -> list[dic
         except Exception as e:  # noqa: BLE001
             import logging
 
-            logging.getLogger(__name__).warning("Tavily 실패, DuckDuckGo로: %s", e)
+            logging.getLogger(__name__).warning("Tavily 실패: %s", e)
+    from . import daum
+
+    if daum.configured():
+        try:
+            res = await daum.search("web", query, limit)
+            if res:
+                return res
+        except Exception as e:  # noqa: BLE001
+            import logging
+
+            logging.getLogger(__name__).warning("다음 웹 검색 실패, DuckDuckGo로: %s", e)
     data = {"q": query, "kl": region}
     try:
         async with httpx.AsyncClient(

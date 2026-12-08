@@ -259,9 +259,17 @@ async def search(kind: Kind, query: str, display: int = 10, sort: str = "sim") -
         if kind not in _TAVILY_DOMAINS:
             raise
         err = e
-    # 네이버 화면도 막히면 Tavily로 네이버 블로그/카페/뉴스만 골라 검색
-    from . import tavily
+    # 네이버 화면도 막히면 → 다음(카카오) 검색 → Tavily(네이버 블로그/카페/뉴스만)
+    from . import daum, tavily
 
+    if daum.configured() and kind in ("blog", "cafe", "web"):
+        try:
+            items = await daum.search(kind, query, display, sort)
+            if items:
+                log.warning("네이버 %s 화면 검색 실패, 다음 검색으로 대신: %s", kind, err)
+                return items
+        except Exception as e:  # noqa: BLE001
+            log.warning("다음 검색 실패: %s", e)
     if not tavily.configured():
         if err:
             raise err
@@ -272,6 +280,7 @@ async def search(kind: Kind, query: str, display: int = 10, sort: str = "sim") -
 
 
 _TAVILY_DOMAINS = {
+    "web": [],
     "blog": ["blog.naver.com", "m.blog.naver.com"],
     "cafe": ["cafe.naver.com"],
     "news": ["n.news.naver.com", "news.naver.com"],
