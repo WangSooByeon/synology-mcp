@@ -94,23 +94,81 @@ async def danawa_search(query: str, limit: int = 20) -> list[dict]:
     return items
 
 
+_LOWEST = re.compile(r"최저\s*(?:가)?\s*[:：]?\s*(\d{1,3}(?:,\d{3})+|\d{4,9})\s*원")
+
+
+def price_from_text(text: str) -> int | None:
+    """본문 글에서 가격: '최저 45,740원' 우선, 없으면 '판매가/할인가' 근처, 그래도 없으면 첫 'N원'."""
+    m = _LOWEST.search(text)
+    if m:
+        return _num(m.group(1))
+    m = re.search(r"(?:판매가|할인가|혜택가|가격)\s*[:：]?\s*(\d{1,3}(?:,\d{3})+)\s*원", text)
+    if m:
+        return _num(m.group(1))
+    m = _WON.search(text)
+    return _num(m.group(1)) if m else None
+
+
+async def tavily_danawa(query: str, limit: int = 10) -> list[dict]:
+    """다나와가 NAS 접속을 막아서, Tavily 검색으로 다나와 상품 페이지와 최저가를 찾는다."""
+    from . import tavily
+
+    if not tavily.configured():
+        raise ShopError("Tavily 키가 없어요.")
+    res = await tavily.search(f"{query} 최저가", limit, domains=["prod.danawa.com"], source="danawa")
+    out = []
+    for r in res:
+        m = re.search(r"pcode=(\d+)", r["url"])
+        price = price_from_text(r["snippet"])
+        if not m or not price:
+            continue
+        title = re.sub(r"\s*[:：]\s*다나와.*$", "", r["title"]).strip()
+        out.append({"title": title, "url": f"https://prod.danawa.com/info/?pcode={m.group(1)}", "snippet": "",
+                    "source": "danawa(tavily)", "price": price, "max_price": None, "mall": "다나와 최저가",
+                    "brand": "", "maker": "", "category": "", "product_id": f"danawa:{m.group(1)}"})
+    return out
+
+
+_skip_until: dict[str, float] = {}
+SKIP_SEC = 6 * 3600
+
+
+def _skip(name: str) -> bool:
+    import time
+
+    return _skip_until.get(name, 0) > time.time()
+
+
+def _mark_blocked(name: str) -> None:
+    import time
+
+    _skip_until[name] = time.time() + SKIP_SEC
+
+
 async def search(query: str, limit: int = 20) -> list[dict]:
-    """네이버 쇼핑 → 다나와. 둘 다 안 되면 이유를 모아서 알려줌."""
+    """네이버 쇼핑 → 다나와 → Tavily로 다나와. 막힌 곳은 6시간 동안 건너뜀. 다 안 되면 이유를 모아서 알려줌."""
     errors = []
+    for name, fn in (("네이버 쇼핑", lambda: naver.search("shop", query, limit, "sim")),
+                     ("다나와", lambda: danawa_search(query, limit))):
+        if _skip(name):
+            errors.append(f"{name}: 자동 접속 차단 (잠시 건너뜀)")
+            continue
+        try:
+            items = await fn()
+            if items:
+                return items
+            errors.append(f"{name}: 결과 없음")
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"{name}: {e}")
+            if any(w in str(e) for w in ("막", "차단", "제한")):
+                _mark_blocked(name)
     try:
-        items = await naver.search("shop", query, limit, "sim")
+        items = await tavily_danawa(query, min(limit, 20))
         if items:
             return items
-        errors.append("네이버 쇼핑: 결과 없음")
+        errors.append("Tavily(다나와): 결과 없음")
     except Exception as e:  # noqa: BLE001
-        errors.append(f"네이버 쇼핑: {e}")
-    try:
-        items = await danawa_search(query, limit)
-        if items:
-            return items
-        errors.append("다나와: 결과 없음")
-    except Exception as e:  # noqa: BLE001
-        errors.append(f"다나와: {e}")
+        errors.append(f"Tavily(다나와): {e}")
     raise ShopError(" / ".join(errors))
 
 
@@ -187,6 +245,24 @@ def parse_product(html: str, url: str = "") -> dict:
     return {"title": title, "price": min(prices) if prices else None, "how": how, "mall": host, "url": url}
 
 
+async def _tavily_product(url: str) -> dict | None:
+    from . import tavily
+
+    if not tavily.configured():
+        return None
+    try:
+        text = await tavily.extract(url)
+    except Exception as e:  # noqa: BLE001
+        log.info("Tavily extract 실패: %s", e)
+        return None
+    price = price_from_text(text)
+    if not price:
+        return None
+    first = next((ln.strip("# ").strip() for ln in text.splitlines() if len(ln.strip()) >= 6), "")
+    return {"title": first[:120], "price": price, "how": "tavily", "mall": urlparse(url).netloc.removeprefix("www."),
+            "url": url}
+
+
 async def product_price(url: str) -> dict:
     if not url.startswith(("http://", "https://")):
         raise ShopError("상품 주소(https://...)를 넣어 주세요.")
@@ -203,11 +279,16 @@ async def product_price(url: str) -> dict:
         log.info("상품 페이지 HTTP 실패: %s", e)
     info = parse_product(html, url) if html and not blocked(html) else {"price": None}
     if not info.get("price"):
-        final, html = await pool.get_html(url, settle_ms=2500)
-        if blocked(html):
-            raise ShopError(f"{urlparse(url).netloc} 가 자동 접속을 막았어요. 다른 쇼핑몰이나 다나와 주소로 해 보세요.")
-        info = parse_product(html, final)
+        try:
+            final, html = await pool.get_html(url, settle_ms=2500)
+            if not blocked(html):
+                info = parse_product(html, final)
+        except Exception as e:  # noqa: BLE001
+            log.info("상품 페이지 브라우저 실패: %s", e)
     if not info.get("price"):
-        raise ShopError("이 페이지에서 가격을 찾지 못했어요. 다나와나 다른 쇼핑몰 상품 주소로 해 보세요.")
+        info = await _tavily_product(url) or info
+    if not info.get("price"):
+        raise ShopError(f"{urlparse(url).netloc} 에서 가격을 읽지 못했어요 (자동 접속 차단일 수 있어요). "
+                        "다나와 상품 주소나 다른 쇼핑몰 주소로 해 보세요.")
     info["title"] = info["title"] or url
     return info
