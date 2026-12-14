@@ -109,20 +109,27 @@ def price_from_text(text: str) -> int | None:
     return _num(m.group(1)) if m else None
 
 
+_DANAWA_CODE = re.compile(r"danawa\.com/[^?#]*\?(?:[^#]*&)?(?:pcode|code)=(\d+)")
+
+
 async def tavily_danawa(query: str, limit: int = 10) -> list[dict]:
     """다나와가 NAS 접속을 막아서, Tavily 검색으로 다나와 상품 페이지와 최저가를 찾는다."""
     from . import tavily
 
     if not tavily.configured():
         raise ShopError("Tavily 키가 없어요.")
-    res = await tavily.search(f"{query} 최저가", limit, domains=["prod.danawa.com"], source="danawa")
+    res = await tavily.search(f"{query} 최저가", limit, domains=["danawa.com"], source="danawa")
+    if not any(_DANAWA_CODE.search(r["url"]) for r in res):
+        res = await tavily.search(f"다나와 {query} 최저가", 20, source="danawa")
     out = []
     for r in res:
-        m = re.search(r"pcode=(\d+)", r["url"])
+        m = _DANAWA_CODE.search(r["url"])
         price = price_from_text(r["snippet"])
         if not m or not price:
             continue
         title = re.sub(r"\s*[:：]\s*다나와.*$", "", r["title"]).strip()
+        if any(o["product_id"] == f"danawa:{m.group(1)}" for o in out):
+            continue
         out.append({"title": title, "url": f"https://prod.danawa.com/info/?pcode={m.group(1)}", "snippet": "",
                     "source": "danawa(tavily)", "price": price, "max_price": None, "mall": "다나와 최저가",
                     "brand": "", "maker": "", "category": "", "product_id": f"danawa:{m.group(1)}"})
@@ -258,7 +265,10 @@ async def _tavily_product(url: str) -> dict | None:
     price = price_from_text(text)
     if not price:
         return None
-    first = next((ln.strip("# ").strip() for ln in text.splitlines() if len(ln.strip()) >= 6), "")
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    first = next((ln.lstrip("#").strip() for ln in lines if ln.startswith("#") and len(ln) >= 8), "") \
+        or next((ln for ln in lines if len(ln) >= 12 and not ln.startswith(("[", "!", "*", "-"))), "")
+    first = re.sub(r"\s*[:：|]\s*다나와.*$", "", first)
     return {"title": first[:120], "price": price, "how": "tavily", "mall": urlparse(url).netloc.removeprefix("www."),
             "url": url}
 

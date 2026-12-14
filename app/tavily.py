@@ -34,7 +34,7 @@ async def extract(url: str) -> str:
     if not configured():
         raise TavilyError("TAVILY_API_KEY가 없어요.")
     async with httpx.AsyncClient(timeout=40) as c:
-        r = await c.post(API.replace("/search", "/extract"), json={"urls": url, "format": "text"},
+        r = await c.post(API.replace("/search", "/extract"), json={"urls": url, "format": "markdown"},
                          headers={"Authorization": f"Bearer {settings.tavily_api_key}"})
     _check(r)
     res = r.json().get("results") or []
@@ -49,7 +49,7 @@ async def search(query: str, limit: int = 10, domains: list[str] | None = None,
     if not configured():
         raise TavilyError("TAVILY_API_KEY가 없어요.")
     body: dict = {"query": query, "max_results": max(1, min(limit, 20)), "search_depth": "basic", "topic": topic}
-    if topic == "general":
+    if topic == "general" and not domains:
         body["country"] = "south korea"
     if domains:
         body["include_domains"] = domains

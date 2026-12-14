@@ -77,7 +77,7 @@ def test_tavily_danawa_fallback(monkeypatch, setting):
         raise shopping.ShopError("다나와가 자동 접속을 막았어요.")
 
     async def fake_search(q, limit=10, domains=None, topic="general", source="web"):
-        assert domains == ["prod.danawa.com"]
+        assert domains in (["danawa.com"], None)
         return [{"title": "로지텍 시그니처 M650 (정품) (그라파이트) : 다나와 가격비교",
                  "url": "https://prod.danawa.com/info?pcode=16221932",
                  "snippet": "로지텍 시그니처 M650 ; 최저45,740원 ; 멤버십 최대 혜택가 43,578원", "source": source}]
