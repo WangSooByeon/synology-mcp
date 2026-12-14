@@ -3,6 +3,7 @@ services:
   naver-mcp:
     # GitHub Actions가 만들어 둔 이미지를 받아옵니다 (NAS에서 빌드할 필요 없음).
     image: ghcr.io/wangsoobyeon/synology-mcp:latest
+    pull_policy: always   # 빌드/시작할 때마다 최신 이미지 받기
     container_name: naver-mcp
     restart: unless-stopped
     ports:
