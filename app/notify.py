@@ -58,3 +58,79 @@ async def send(title: str, body: str, url: str = "", user: str = "owner") -> boo
             except Exception as e:  # noqa: BLE001
                 log.warning("ntfy 알림 실패: %s", e)
     return ok
+
+
+_TOKEN_RE = __import__("re").compile(r"^\d{6,12}:[A-Za-z0-9_-]{30,}$")
+
+
+def _telegram_problem() -> str:
+    """설정 값 자체가 이상한지 (토큰과 chat id를 바꿔 넣은 경우 등)."""
+    tok, cid = settings.telegram_bot_token, settings.telegram_chat_id
+    if not tok:
+        return "TELEGRAM_BOT_TOKEN이 비어 있어요."
+    if _TOKEN_RE.match(cid or ""):
+        return "TELEGRAM_CHAT_ID 자리에 봇 토큰이 들어가 있어요. 두 값을 서로 바꿔 넣은 것 같아요."
+    if not _TOKEN_RE.match(tok):
+        return ("TELEGRAM_BOT_TOKEN 모양이 이상해요. BotFather가 준 '숫자:영문긴글자' 전체를 넣어야 해요 "
+                "(봇 이름이나 @아이디가 아니에요).")
+    return ""
+
+
+async def telegram_updates() -> list[dict]:
+    """봇에게 최근 메시지를 보낸 사람들의 chat id (가족 등록용)."""
+    async with httpx.AsyncClient(timeout=10) as c:
+        r = await c.get(f"https://api.telegram.org/bot{settings.telegram_bot_token}/getUpdates")
+    data = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
+    if not data.get("ok"):
+        raise RuntimeError(data.get("description") or f"HTTP {r.status_code}")
+    seen: dict[str, dict] = {}
+    for up in data.get("result", []):
+        msg = up.get("message") or up.get("edited_message") or {}
+        ch = msg.get("chat") or {}
+        if ch.get("id") is not None:
+            name = " ".join(x for x in (ch.get("first_name"), ch.get("last_name")) if x) or ch.get("title") or ""
+            seen[str(ch["id"])] = {"chat_id": str(ch["id"]), "name": name, "username": ch.get("username") or "",
+                                   "text": (msg.get("text") or "")[:30]}
+    return list(seen.values())
+
+
+async def test(user: str = "owner") -> list[str]:
+    """텔레그램·ntfy에 시험 알림을 보내고 채널별 결과를 쉬운 말로."""
+    out = []
+    chat_id, ntfy_url = _targets(user)
+    async with httpx.AsyncClient(timeout=10) as c:
+        if not settings.telegram_bot_token and not chat_id:
+            out.append("ℹ️ 텔레그램: 설정 없음")
+        else:
+            prob = _telegram_problem() if user == "owner" else ("" if settings.telegram_bot_token else "봇 토큰이 없어요 (주인 설정)")
+            if prob:
+                out.append(f"❌ 텔레그램: {prob}")
+            elif not chat_id:
+                out.append("❌ 텔레그램: chat id가 없어요.")
+            else:
+                try:
+                    r = await c.post(f"https://api.telegram.org/bot{settings.telegram_bot_token}/sendMessage",
+                                     json={"chat_id": chat_id, "text": "✅ 알림 시험: 텔레그램 연결 성공!"})
+                    d = r.json()
+                    if d.get("ok"):
+                        out.append("✅ 텔레그램: 보냄 (폰에서 확인하세요)")
+                    elif r.status_code in (401, 404):
+                        out.append("❌ 텔레그램: 봇 토큰이 틀렸어요. BotFather에서 받은 토큰 전체를 다시 넣어 주세요.")
+                    elif "chat not found" in (d.get("description") or ""):
+                        out.append("❌ 텔레그램: chat id가 틀렸거나, 아직 봇에게 먼저 말을 걸지 않았어요. "
+                                   "텔레그램에서 봇을 찾아 '시작(/start)'을 누른 뒤 다시 해 보세요.")
+                    else:
+                        out.append(f"❌ 텔레그램: {d.get('description')}")
+                except Exception as e:  # noqa: BLE001
+                    out.append(f"❌ 텔레그램: {e}")
+        if ntfy_url:
+            try:
+                u = urlparse(ntfy_url)
+                r = await c.post(f"{u.scheme}://{u.netloc}/", json={"topic": u.path.strip("/"), "title": "알림 시험",
+                                                                     "message": "✅ ntfy 연결 성공!"})
+                out.append("✅ ntfy: 보냄" if r.is_success else f"❌ ntfy: HTTP {r.status_code}")
+            except Exception as e:  # noqa: BLE001
+                out.append(f"❌ ntfy: {e}")
+        else:
+            out.append("ℹ️ ntfy: 설정 없음")
+    return out

@@ -413,6 +413,33 @@ async def product_price(url: str) -> str:
     return f"{info['title']}\n{info['price']:,}원 ({info['mall']})\n{info['url']}"
 
 
+@mcp.tool()
+@needs("price")
+async def notify_test() -> str:
+    """가격 알림(텔레그램·ntfy)이 제대로 오는지 시험 알림을 보내고, 안 되면 이유를 알려줍니다."""
+    from . import notify
+
+    return "\n".join(await notify.test(users.me().name))
+
+
+@mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
+@needs("admin")
+async def telegram_find_chat_ids() -> str:
+    """텔레그램 봇에게 최근 말을 건 사람들의 chat id를 보여줍니다 (주인만). 주인·가족 알림 등록에 씁니다.
+    먼저 그 사람이 텔레그램에서 봇을 찾아 '시작'을 누르거나 아무 말이나 보내야 보입니다."""
+    from . import notify
+
+    if not settings.telegram_bot_token:
+        return "❌ TELEGRAM_BOT_TOKEN이 없어요."
+    try:
+        chats = await notify.telegram_updates()
+    except Exception as e:  # noqa: BLE001
+        return f"❌ 텔레그램 확인 실패: {e} (봇 토큰이 맞는지 확인하세요)"
+    if not chats:
+        return "아직 아무도 봇에게 말을 걸지 않았어요. 텔레그램에서 봇을 찾아 '시작'을 누르고 '안녕'이라고 보낸 뒤 다시 해 보세요."
+    return "\n".join(f"- {c['name']} (@{c['username']}) → chat id: {c['chat_id']}  (보낸 말: {c['text']})" for c in chats)
+
+
 def notify_configured() -> bool:
     from . import notify
 
