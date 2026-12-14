@@ -45,7 +45,7 @@ async def send(title: str, body: str, url: str = "", user: str = "owner") -> boo
                 )
                 ok = ok or r.is_success
             except Exception as e:  # noqa: BLE001
-                log.warning("텔레그램 알림 실패: %s", e)
+                log.warning("텔레그램 알림 실패: %s: %s", type(e).__name__, e)
         if ntfy_url:
             try:
                 # JSON 방식으로 보내야 한글 제목이 깨지지 않음
@@ -98,7 +98,7 @@ async def test(user: str = "owner") -> list[str]:
     """텔레그램·ntfy에 시험 알림을 보내고 채널별 결과를 쉬운 말로."""
     out = []
     chat_id, ntfy_url = _targets(user)
-    async with httpx.AsyncClient(timeout=10) as c:
+    async with httpx.AsyncClient(timeout=20) as c:
         if not settings.telegram_bot_token and not chat_id:
             out.append("ℹ️ 텔레그램: 설정 없음")
         else:
@@ -111,7 +111,10 @@ async def test(user: str = "owner") -> list[str]:
                 try:
                     r = await c.post(f"https://api.telegram.org/bot{settings.telegram_bot_token}/sendMessage",
                                      json={"chat_id": chat_id, "text": "✅ 알림 시험: 텔레그램 연결 성공!"})
-                    d = r.json()
+                    try:
+                        d = r.json()
+                    except ValueError:
+                        d = {"description": r.text[:150]}
                     if d.get("ok"):
                         out.append("✅ 텔레그램: 보냄 (폰에서 확인하세요)")
                     elif r.status_code in (401, 404):
@@ -120,9 +123,15 @@ async def test(user: str = "owner") -> list[str]:
                         out.append("❌ 텔레그램: chat id가 틀렸거나, 아직 봇에게 먼저 말을 걸지 않았어요. "
                                    "텔레그램에서 봇을 찾아 '시작(/start)'을 누른 뒤 다시 해 보세요.")
                     else:
-                        out.append(f"❌ 텔레그램: {d.get('description')}")
+                        out.append(f"❌ 텔레그램: HTTP {r.status_code} {d.get('description') or ''}".rstrip())
+                except httpx.TimeoutException:
+                    out.append("❌ 텔레그램: NAS에서 텔레그램 서버(api.telegram.org)에 연결이 안 돼요 (시간 초과). "
+                               "AdGuard·방화벽·공유기에서 api.telegram.org가 막혔는지 확인하세요.")
+                except httpx.ConnectError as e:
+                    out.append(f"❌ 텔레그램: 텔레그램 서버에 연결 실패 ({type(e).__name__}: {e or '이름 찾기/연결 거부'}). "
+                               "AdGuard·방화벽에서 api.telegram.org가 막혔는지 확인하세요.")
                 except Exception as e:  # noqa: BLE001
-                    out.append(f"❌ 텔레그램: {e}")
+                    out.append(f"❌ 텔레그램: {type(e).__name__}: {e or '(자세한 내용 없음)'}")
         if ntfy_url:
             try:
                 u = urlparse(ntfy_url)
@@ -130,7 +139,7 @@ async def test(user: str = "owner") -> list[str]:
                                                                      "message": "✅ ntfy 연결 성공!"})
                 out.append("✅ ntfy: 보냄" if r.is_success else f"❌ ntfy: HTTP {r.status_code}")
             except Exception as e:  # noqa: BLE001
-                out.append(f"❌ ntfy: {e}")
+                out.append(f"❌ ntfy: {type(e).__name__}: {e or '(자세한 내용 없음)'}")
         else:
             out.append("ℹ️ ntfy: 설정 없음")
     return out

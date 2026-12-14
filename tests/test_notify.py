@@ -16,3 +16,17 @@ def test_notify_test_reports_problem(setting, data_dir):
     setting(telegram_bot_token="mybot", telegram_chat_id="1234567890:AAEabcdefghijklmnopqrstuvwxyz0123456", ntfy_url="")
     out = asyncio.run(notify.test("owner"))
     assert out[0].startswith("❌ 텔레그램") and "바꿔" in out[0]
+
+
+def test_notify_test_timeout_message(setting, data_dir, monkeypatch):
+    import httpx
+
+    setting(telegram_bot_token="1234567890:AAEabcdefghijklmnopqrstuvwxyz0123456", telegram_chat_id="9000", ntfy_url="")
+    real = httpx.AsyncClient
+
+    def handler(req):
+        raise httpx.ReadTimeout("", request=req)
+
+    monkeypatch.setattr(notify.httpx, "AsyncClient", lambda *a, **k: real(transport=httpx.MockTransport(handler), **k))
+    out = asyncio.run(notify.test("owner"))
+    assert "시간 초과" in out[0]
