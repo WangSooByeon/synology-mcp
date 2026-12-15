@@ -78,6 +78,10 @@ class Settings:
     kakao_rest_key: str = field(default_factory=lambda: os.environ.get("KAKAO_REST_KEY", "").strip())
     # ---- Tavily 웹 검색 (선택) ---- https://app.tavily.com
     tavily_api_key: str = field(default_factory=lambda: os.environ.get("TAVILY_API_KEY", "").strip())
+    # ---- OpenRouter (선택) ---- https://openrouter.ai/keys
+    openrouter_api_key: str = field(default_factory=lambda: os.environ.get("OPENROUTER_API_KEY", "").strip())
+    # free = 무료 모델 자동 선택, 또는 모델 이름 (예: deepseek/deepseek-chat-v3.1:free)
+    openrouter_model: str = field(default_factory=lambda: os.environ.get("OPENROUTER_MODEL", "free").strip())
     # ---- Gemini (두 번째 의견) ---- https://aistudio.google.com/apikey
     gemini_api_key: str = field(default_factory=lambda: os.environ.get("GEMINI_API_KEY", "").strip())
     # auto = 그때그때 최신 flash 모델, pro = 최신 pro 모델, 또는 모델 이름 직접

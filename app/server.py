@@ -660,6 +660,30 @@ async def ask_gemini(question: str, context: str = "", use_google_search: bool =
     return out
 
 
+@mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
+@needs("openrouter")
+async def ask_openrouter(question: str, context: str = "", model: str = "") -> str:
+    """OpenRouter로 다른 AI 모델(DeepSeek·Qwen·Llama 등, 기본은 무료 모델 자동 선택)에게 물어봅니다.
+    사용자가 "다른 AI한테도 물어봐", "딥시크한테 물어봐" 할 때 쓰세요. 받은 답은 그대로 옮기지 말고
+    당신(Claude)의 답과 비교해서 같은 점·다른 점을 정리해 주세요.
+
+    Args:
+        question: 질문
+        context: 함께 줄 참고 자료 (선택)
+        model: 비우면 무료 모델 자동. 특정 모델은 OpenRouter 모델 ID (예: "deepseek/deepseek-chat-v3.1:free")
+    """
+    from . import openrouter
+
+    prompt = question if not context else f"{question}\n\n[참고 자료]\n{context[:60000]}"
+    try:
+        r = await openrouter.ask(prompt, system="한국어로 간결하고 정확하게 답하세요. 모르면 모른다고 하세요.", model=model)
+    except openrouter.OpenRouterError as e:
+        return f"❌ {e}"
+    except Exception as e:  # noqa: BLE001
+        return f"❌ OpenRouter 호출 실패: {type(e).__name__}: {e}"
+    return f"## {r['model']} 답변 (OpenRouter)\n\n{r['text']}"
+
+
 # ---- 사진 정리 ----------------------------------------------------------------
 
 
@@ -992,6 +1016,7 @@ async def user_add(
     allow_photos: bool = False,
     allow_comments: bool = False,
     allow_gemini: bool = False,
+    allow_openrouter: bool = False,
     allow_location_devices: list[str] | None = None,
     ntfy_url: str = "",
 ) -> str:
@@ -1009,12 +1034,13 @@ async def user_add(
         allow_photos: 사진 정리(파일 이동) 허용
         allow_comments: 주인 네이버 계정으로 댓글 달기 허용
         allow_gemini: 주인 Gemini API 키로 제미니에게 물어보기 허용
+        allow_openrouter: 주인 OpenRouter 키로 다른 AI 모델 쓰기 허용
         allow_location_devices: 위치 기록에서 이 사람이 볼 수 있는 Traccar 기기 이름 목록 (보통 본인 휴대폰 하나)
         ntfy_url: 이 사람의 가격 알림용 ntfy 주소 (선택)
     """
     perms = list(users.DEFAULT_PERMS)
     for flag, p in ((allow_nas_files, "nas_files"), (allow_nas_status, "nas_status"), (allow_photos, "photos"),
-                    (allow_comments, "comments"), (allow_gemini, "gemini")):
+                    (allow_comments, "comments"), (allow_gemini, "gemini"), (allow_openrouter, "openrouter")):
         if flag:
             perms.append(p)
     if allow_location_devices:
@@ -1088,6 +1114,7 @@ async def user_invite(
     allow_nas_status: bool = False,
     allow_photos: bool = False,
     allow_gemini: bool = False,
+    allow_openrouter: bool = False,
     allow_location_devices: list[str] | None = None,
 ) -> str:
     """가족·친구 초대 링크를 만듭니다 (주인만). 받은 사람이 링크를 열어 직접 아이디·비밀번호를 정해 가입합니다.
@@ -1101,6 +1128,7 @@ async def user_invite(
         allow_nas_status: NAS 상태 보기 허용
         allow_photos: 사진 정리 허용
         allow_gemini: 주인 Gemini 키로 제미니 쓰기 허용
+        allow_openrouter: 주인 OpenRouter 키로 다른 AI 모델 쓰기 허용
         allow_location_devices: 위치 기록에서 볼 수 있는 Traccar 기기 이름 (보통 본인 폰 하나)
     """
     if not OAUTH:
@@ -1109,7 +1137,7 @@ async def user_invite(
 
     perms = list(users.DEFAULT_PERMS)
     for flag, p in ((allow_nas_files, "nas_files"), (allow_nas_status, "nas_status"), (allow_photos, "photos"),
-                    (allow_gemini, "gemini")):
+                    (allow_gemini, "gemini"), (allow_openrouter, "openrouter")):
         if flag:
             perms.append(p)
     if allow_location_devices:
@@ -1214,7 +1242,8 @@ if OAUTH:
 @mcp.custom_route("/health", methods=["GET"])
 async def health(_: Request):
     return JSONResponse({"ok": True, "naver_api": settings.has_naver_api, "gemini": bool(settings.gemini_api_key),
-                         "tavily": bool(settings.tavily_api_key), "kakao": bool(settings.kakao_rest_key)})
+                         "tavily": bool(settings.tavily_api_key), "kakao": bool(settings.kakao_rest_key),
+                         "openrouter": bool(settings.openrouter_api_key)})
 
 
 class SecretPathAuth:

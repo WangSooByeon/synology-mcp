@@ -13,6 +13,7 @@ Claude나 Gemini가 **네이버 블로그·쇼핑·웹을 직접 검색하고 �
 | | `place_search` | 카카오맵 장소 검색 (식당·카페 등, 주소·전화·지도 링크) |
 | | `web_search` | 일반 웹 검색 (Tavily → 다음 → DuckDuckGo). 네이버 화면 검색이 막히면 Tavily로 네이버 블로그·카페·뉴스를 대신 찾음 |
 | | `read_page` | 페이지 본문만 깔끔하게 추출 (네이버 블로그 iframe 처리, 필요하면 헤드리스 브라우저, 주인은 네이버 로그인으로 웹소설·카페도) |
+| 다른 AI | `ask_openrouter` | OpenRouter로 DeepSeek·Qwen·Llama 등 다른 AI(기본 무료 모델 자동)에게 물어보고 비교 (주인 키, 기본 주인만) |
 | 제미니 | `ask_gemini` | Claude가 Google Gemini에게 두 번째 의견을 물어보고(구글 검색 출처 포함) 자기 답과 비교 (주인 API 키, 기본 주인만) |
 | 유튜브 | `youtube_search` | 유튜브 영상 검색 (리뷰 영상 찾기) |
 | | `youtube_transcript` | 영상 자막을 타임스탬프와 함께 가져와 요약할 수 있게 해 줌 |
@@ -259,6 +260,14 @@ Claude에게 "제미니한테도 물어봐"라고 하면 Claude가 제미니 답
 - 모델은 자동으로 그때그때 최신 Flash를 써요. 더 똑똑한 Pro를 쓰려면 `GEMINI_MODEL: "pro"` (무료 한도가 작거나 유료일 수 있어요).
 - 무료로도 쓸 수 있지만 하루 사용량 한도가 있어요. 결제 정보를 등록하지 않으면 요금이 나가지 않아요.
 - 키는 비밀번호와 같아요. 채팅에 붙여넣지 마세요. 가족에게 쓰게 하려면 `user_update`로 `gemini` 권한을 주세요.
+
+### 5-7-1. OpenRouter (다른 AI 모델, 선택)
+[openrouter.ai/keys](https://openrouter.ai/keys)에서 키(`sk-or-`로 시작)를 받아 environment에 넣고 저장 → 빌드 → 시작.
+```yaml
+OPENROUTER_API_KEY: "sk-or-복사한키"
+# OPENROUTER_MODEL: "free"   # 기본: 무료 모델 자동 선택. 특정 모델은 이름을 넣기
+```
+Claude에게 "딥시크한테도 물어봐", "다른 AI 의견도 들어봐"라고 하면 돼요. 무료 모델은 붐비면 다른 무료 모델로 자동으로 넘어가요.
 
 ### 5-8. 네이버 블로그 댓글 (선택, 신중하게)
 자동으로 여러 곳에 다는 기능은 **일부러 없습니다**. 네이버는 반복·대량 댓글을 스팸으로 보고 계정을 제한할 수 있어요. 대신 이렇게 동작합니다.
