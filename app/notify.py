@@ -68,6 +68,13 @@ async def send(title: str, body: str, url: str = "", user: str = "owner") -> boo
         ok = True
     except Exception as e:  # noqa: BLE001
         log.warning("알림함 저장 실패: %s", e)
+    try:
+        from . import kakaotalk
+
+        if kakaotalk.available() and kakaotalk.linked(user):
+            await kakaotalk.send(user, title, body, url)
+    except Exception as e:  # noqa: BLE001
+        log.warning("카톡 알림 실패: %s", e)
     chat_id, ntfy_url = _targets(user)
     async with httpx.AsyncClient(timeout=10) as c:
         if settings.telegram_bot_token and chat_id:
@@ -179,4 +186,15 @@ async def test(user: str = "owner") -> list[str]:
                 out.append(f"❌ ntfy: {type(e).__name__}: {e or '(자세한 내용 없음)'}")
         else:
             out.append("ℹ️ ntfy: 설정 없음")
+    from . import kakaotalk
+
+    if kakaotalk.available() and kakaotalk.linked(user):
+        try:
+            await kakaotalk.send(user, "✅ 알림 시험", "카톡 연결 성공!")
+            out.append("✅ 카톡: 보냄 (나와의 채팅 확인)")
+        except Exception as e:  # noqa: BLE001
+            out.append(f"❌ 카톡: {e}")
+    else:
+        out.append("ℹ️ 카톡: 연결 안 됨 (\"카톡 알림 연결해줘\")")
+    out.append("✅ Claude 알림함: 항상 저장돼요 (\"새 알림 있어?\")")
     return out

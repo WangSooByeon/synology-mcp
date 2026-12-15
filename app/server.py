@@ -1243,6 +1243,29 @@ async def my_alerts(show_read: bool = False) -> str:
 
 
 @mcp.tool()
+async def kakao_alert_connect() -> str:
+    """내 카카오톡으로 알림 받기 연결 (가족 누구나). 결과의 링크를 열어 카카오 로그인 → '카카오톡 메시지 전송'에 동의하면
+    그다음부터 가격 알림 등이 각자 카톡 '나와의 채팅'으로 와요. 링크는 15분 안에 열어야 해요.
+    "카톡 알림 연결해줘"에 쓰고, 링크를 사용자에게 그대로 보여 주세요."""
+    from . import kakaotalk
+
+    if not kakaotalk.available():
+        return "❌ 카톡 알림은 주인이 NAS 설정에 KAKAO_REST_KEY 와 PUBLIC_URL 을 넣어야 쓸 수 있어요."
+    me_ = users.me().name
+    note = "\n(이미 연결돼 있어요. 다시 연결하려면 이 링크를 쓰세요.)" if kakaotalk.linked(me_) else ""
+    return (f"아래 링크를 폰에서 열어 카카오 로그인하고 '카카오톡 메시지 전송'에 동의해 주세요 (15분 안에):\n"
+            f"{kakaotalk.start_url(me_)}{note}")
+
+
+@mcp.tool()
+async def kakao_alert_disconnect() -> str:
+    """내 카톡 알림 연결을 끊습니다. 알림은 Claude 알림함에는 계속 쌓여요."""
+    from . import kakaotalk
+
+    return "✅ 카톡 알림을 껐어요." if kakaotalk.unlink(users.me().name) else "카톡 알림이 연결돼 있지 않아요."
+
+
+@mcp.tool()
 async def set_my_alerts(ntfy_url: str | None = None, telegram_chat_id: str | None = None) -> str:
     """내 가격 알림을 받을 곳을 직접 정합니다 (가족 누구나). 주인 알림은 NAS 설정에서 바꿔요.
 
@@ -1312,6 +1335,10 @@ if OAUTH:
 
     mcp.custom_route("/join/{code}", methods=["GET"])(join_get)
     mcp.custom_route("/join/{code}", methods=["POST"])(join_post)
+    from .kakaotalk import callback as _kcb, start as _kst
+
+    mcp.custom_route("/kakao/start", methods=["GET"])(_kst)
+    mcp.custom_route("/kakao/callback", methods=["GET"])(_kcb)
 
 
 @mcp.custom_route("/health", methods=["GET"])

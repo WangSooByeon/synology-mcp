@@ -23,7 +23,7 @@ Claude나 Gemini가 **네이버 블로그·쇼핑·웹을 직접 검색하고 �
 | NAS 상태 | `nas_status` | CPU·메모리, 볼륨 용량, 디스크 온도·SMART |
 | 사진 정리 | `photo_organize_plan` / `photo_find_duplicates` / `photo_apply` / `photo_undo` | 촬영일별 폴더 정리, 날짜형 이름 바꾸기, 똑같은 사진 찾기. **항상 계획을 먼저 보여주고 승인 후 실행**, 되돌리기 가능, 삭제 없음 |
 | 위치 기록 | `location_devices` / `location_now` / `location_timeline` / `location_export` | Traccar에 쌓인 휴대폰 위치로 날짜별 머문 곳(식당·카페 이름까지)·이동 거리 정리, 여행 일지, GPX·지도 파일을 NAS(원드라이브 동기화 폴더)에 저장 |
-| 알림 | `my_alerts` / `notify_test` / `telegram_find_chat_ids` | Claude 안 알림함(텔레그램·ntfy 없어도 가격 알림이 쌓이고, 다른 도구를 쓸 때 "🔔 새 알림"으로 알려 줌), 텔레그램·ntfy 시험 알림과 원인 안내, 봇에게 말 건 사람의 chat id 찾기 (가족 등록용) |
+| 알림 | `kakao_alert_connect` / `kakao_alert_disconnect` / `my_alerts` / `notify_test` / `telegram_find_chat_ids` | Claude 안 알림함(텔레그램·ntfy 없어도 가격 알림이 쌓이고, 다른 도구를 쓸 때 "🔔 새 알림"으로 알려 줌), 텔레그램·ntfy 시험 알림과 원인 안내, 봇에게 말 건 사람의 chat id 찾기 (가족 등록용) |
 | 도움말 | `help` / `set_my_alerts` | 로그인한 사람 권한에 맞춘 기능 안내·예시 문장, 내 알림(ntfy·텔레그램) 직접 설정 |
 | 사용자 관리 | `user_invite` / `invite_list` / `invite_revoke` / `whoami` / `user_add` / `user_list` / `user_update` / `user_remove` / `change_my_password` | 가족 계정 만들기·권한·비밀번호 지정/재발급·삭제 (주인만), 본인 비밀번호 바꾸기 (누구나) |
 | 댓글 (기본 꺼짐) | `comment_preview` / `comment_post` / `comment_history` / `naver_login_status` | 블로그 글을 읽고 댓글 초안 → **사용자가 승인한 것만** 한 건씩 게시 |
@@ -236,6 +236,14 @@ Claude에게 **"엄마 초대 링크 만들어줘"** → 나온 링크(`https://
 KAKAO_REST_KEY: "REST API 키"
 ```
 `/health`에서 `"kakao":true`, Claude에게 "네이버 API 확인해줘"로 확인.
+
+**카톡으로 알림 받기 (가족 각자)** — 같은 카카오 앱에서:
+1. **카카오 로그인** → 사용 설정 **ON**
+2. **플랫폼 키 → REST API 키**(또는 카카오 로그인 → Redirect URI)에 `https://내주소/kakao/callback` 등록
+3. **카카오 로그인 → 동의항목**에서 **카카오톡 메시지 전송(talk_message)** 을 **선택 동의**로 설정
+4. **Client Secret**이 켜져 있으면 그 값을 `KAKAO_CLIENT_SECRET: "..."` 로 environment에 추가
+5. 제품 링크 관리 → **웹 도메인**에 `https://내주소` 등록 (카톡 메시지의 '자세히 보기' 버튼용)
+그다음 각자 Claude에게 **"카톡 알림 연결해줘"** → 링크 열기 → 카카오 로그인·동의 → 카톡 '나와의 채팅'에 시험 메시지가 오면 끝.
 
 ### 5-6-1. Tavily 웹 검색 키 (선택, 무료)
 네이버가 막힐 때 블로그·웹 검색이 훨씬 안정적이 돼요. [app.tavily.com](https://app.tavily.com)에서 가입하면 무료 키(`tvly-`로 시작)를 줘요. 무료는 한 달 1,000회 정도라 리서치 한 번에 1~2회 써요.

@@ -61,8 +61,9 @@ def build(user, topic: str = "") -> str:
         if not is_owner else "- 주인 비밀번호: NAS 프로젝트 설정의 OWNER_PASSWORD 에서 바꿔요",
     ]
     if user.can("price"):
-        out.append("- 알림: 따로 설정 안 해도 Claude 알림함에 쌓여요. \"새 알림 있어?\"라고 물어보세요. "
-                   "폰 푸시로도 받고 싶으면(선택) ntfy 앱을 깔고 \"내 알림을 ntfy 주소 ○○로 해줘\"")
+        out.append("- 알림: 따로 설정 안 해도 Claude 알림함에 쌓여요. \"새 알림 있어?\"라고 물어보세요.")
+        out.append("- 카톡으로도 받기: \"카톡 알림 연결해줘\" → 나온 링크에서 카카오 로그인·동의 한 번이면 끝 "
+                   "(끄기: \"카톡 알림 꺼줘\")")
     locked = [SECTIONS[p][0] for p in SECTIONS if p not in [q for q in SECTIONS if user.can(q)] and p != "admin"]
     if locked and not is_owner:
         out += ["", "## 🔒 주인에게 부탁하면 쓸 수 있는 기능", "- " + ", ".join(locked)]
