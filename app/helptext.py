@@ -21,7 +21,7 @@ SECTIONS: dict[str, tuple[str, list[str]]] = {
         "\"로지텍 M650 최저가 알려줘\"",
         "\"이 상품 가격 추적해줘, 4만원 아래면 알려줘\" (쇼핑몰 상품 주소를 줘도 돼요)",
         "\"추적 중인 상품 보여줘\" / \"지금 가격 다시 확인해줘\"",
-        "\"알림 시험해줘\"",
+        "\"새 알림 있어?\" (가격이 내려가면 Claude 알림함에 쌓여요)",
     ]),
     "nas_files": ("📁 NAS 파일", ["\"NAS에서 보험 서류 찾아줘\"", "\"방금 정리한 거 NAS에 저장해줘\""]),
     "nas_status": ("🖥️ NAS 상태", ["\"NAS 상태 어때?\" (용량·온도·디스크 건강)"]),
@@ -61,8 +61,8 @@ def build(user, topic: str = "") -> str:
         if not is_owner else "- 주인 비밀번호: NAS 프로젝트 설정의 OWNER_PASSWORD 에서 바꿔요",
     ]
     if user.can("price"):
-        out.append("- 가격 알림 받기: 폰에 ntfy 앱을 깔고 \"내 알림을 ntfy 주소 ○○로 해줘\", "
-                   "또는 텔레그램 봇에 '안녕'을 보낸 뒤 주인에게 chat id 연결을 부탁하세요")
+        out.append("- 알림: 따로 설정 안 해도 Claude 알림함에 쌓여요. \"새 알림 있어?\"라고 물어보세요. "
+                   "폰 푸시로도 받고 싶으면(선택) ntfy 앱을 깔고 \"내 알림을 ntfy 주소 ○○로 해줘\"")
     locked = [SECTIONS[p][0] for p in SECTIONS if p not in [q for q in SECTIONS if user.can(q)] and p != "admin"]
     if locked and not is_owner:
         out += ["", "## 🔒 주인에게 부탁하면 쓸 수 있는 기능", "- " + ", ".join(locked)]

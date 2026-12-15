@@ -55,7 +55,8 @@ mcp = MCPServer(
         "협찬 표시 글은 신뢰도를 낮게 보세요. 특정 글을 더 자세히 보려면 read_page를 쓰세요. "
         "사용자가 취향이나 조건을 말하면 memory_save(kind='preference')로 기억해 두세요. "
         "여러 사람이 각자 로그인해서 쓰는 서버이고, 기억과 가격 추적은 사람마다 따로입니다. "
-        "사용자가 '뭘 할 수 있어?', '도움말', '사용법'을 물으면 help 도구 결과를 보여 주세요."
+        "사용자가 '뭘 할 수 있어?', '도움말', '사용법'을 물으면 help 도구 결과를 보여 주세요. "
+        "대화를 시작할 때나 도구 결과에 '🔔 새 알림'이 보이면 my_alerts 로 확인해서 사용자에게 먼저 알려 주세요."
     ),
     **_auth_kwargs,
 )
@@ -71,11 +72,27 @@ def needs(perm: str):
                 users.require(perm)
             except PermissionError as e:
                 return f"🔒 {e}"
-            return await fn(*a, **kw)
+            out = await fn(*a, **kw)
+            return _with_alert_badge(out)
 
         return wrapper
 
     return deco
+
+
+def _with_alert_badge(out):
+    """안 읽은 알림이 있으면 도구 결과 맨 앞에 한 줄로 알려 준다 (Claude 안 알림함)."""
+    if not isinstance(out, str):
+        return out
+    try:
+        from . import notify
+
+        n = notify.inbox_unread(users.me().name)
+    except Exception:  # noqa: BLE001
+        return out
+    if not n:
+        return out
+    return f"🔔 새 알림 {n}개가 있어요. 사용자에게 먼저 알려 주고 my_alerts 로 보여 주세요.\n\n{out}"
 
 
 def _remember(tool: str, query: str, top: list[dict]) -> None:
@@ -375,7 +392,7 @@ async def price_watch_add(query: str, target_price: int = 0, product_id: str = "
         r = await pricewatch.add(query, target_price or None, product_id)
     except pricewatch.PriceError as e:
         return f"❌ {e}"
-    note = "" if notify_configured() else "\n(알림 설정이 없어서 가격은 기록만 돼요. README의 '알림 설정' 참고)"
+    note = "" if notify_configured() else "\n(가격이 내려가면 Claude 알림함에 쌓여요. \"새 알림 있어?\"로 확인하세요)"
     return f"추적 시작 #{r['id']}: {r['title']}\n지금 {r['price']:,}원 ({r.get('mall', '')})\n{r['url']}{note}"
 
 
@@ -1199,6 +1216,30 @@ async def help(topic: str = "") -> str:
     from . import helptext
 
     return helptext.build(users.me(), topic)
+
+
+@mcp.tool()
+async def my_alerts(show_read: bool = False) -> str:
+    """내 알림함: 가격 하락·목표가 도달·가족 가입 같은 알림을 보여주고 읽음으로 표시합니다.
+    텔레그램·ntfy가 없어도 알림은 여기에 쌓여요. "새 알림 있어?", "알림 보여줘"에 쓰세요.
+
+    Args:
+        show_read: True면 이미 읽은 알림도 최근 것부터 보여줌
+    """
+    import datetime as _dt
+
+    from . import notify
+
+    name = users.me().name
+    items = notify.inbox_list(name, include_read=show_read)
+    notify.inbox_mark_read(name)
+    if not items:
+        return "새 알림이 없어요." + ("" if show_read else " (지난 알림은 show_read=True)")
+    lines = [f"🔔 알림 {len(items)}개"]
+    for a in items:
+        when = _dt.datetime.fromtimestamp(a["ts"]).strftime("%m/%d %H:%M")
+        lines.append(f"- [{when}] {a['title']}\n  {a['body']}" + (f"\n  {a['url']}" if a["url"] else ""))
+    return "\n".join(lines)
 
 
 @mcp.tool()

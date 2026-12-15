@@ -29,8 +29,45 @@ def configured(user: str | None = None) -> bool:
     return bool((settings.telegram_bot_token and chat) or ntfy)
 
 
+# ---- Claude 안 알림함 (텔레그램·ntfy가 없어도 Claude에서 확인) ----
+
+
+def inbox_add(user: str, title: str, body: str, url: str = "") -> None:
+    import time as _t
+
+    from . import db
+
+    c = db.conn()
+    c.execute("INSERT INTO alerts(user, ts, title, body, url) VALUES (?,?,?,?,?)", (user, _t.time(), title, body, url))
+    c.execute("DELETE FROM alerts WHERE user=? AND ts < ?", (user, _t.time() - 90 * 86400))
+
+
+def inbox_unread(user: str) -> int:
+    from . import db
+
+    return db.conn().execute("SELECT COUNT(*) FROM alerts WHERE user=? AND read=0", (user,)).fetchone()[0]
+
+
+def inbox_list(user: str, include_read: bool = False, limit: int = 20) -> list[dict]:
+    from . import db
+
+    q = "SELECT * FROM alerts WHERE user=?" + ("" if include_read else " AND read=0") + " ORDER BY ts DESC LIMIT ?"
+    return [dict(r) for r in db.conn().execute(q, (user, limit)).fetchall()]
+
+
+def inbox_mark_read(user: str) -> None:
+    from . import db
+
+    db.conn().execute("UPDATE alerts SET read=1 WHERE user=? AND read=0", (user,))
+
+
 async def send(title: str, body: str, url: str = "", user: str = "owner") -> bool:
     ok = False
+    try:
+        inbox_add(user, title, body, url)
+        ok = True
+    except Exception as e:  # noqa: BLE001
+        log.warning("알림함 저장 실패: %s", e)
     chat_id, ntfy_url = _targets(user)
     async with httpx.AsyncClient(timeout=10) as c:
         if settings.telegram_bot_token and chat_id:
