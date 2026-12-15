@@ -88,6 +88,25 @@ def main():
         h = dict(H, Authorization=f"Bearer {mom}")
         r = c.post("/mcp", headers=h, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
         assert r.status_code == 401
+        # 초대 링크로 가입
+        out = call(c, owner, "user_invite", {"note": "동생", "days": 2})
+        link = re.search(r"(http://localhost/join/\S+)", out).group(1)
+        path = urlparse(link).path
+        assert "가입" in c.get(path).text
+        bad = c.post(path, data={"username": "동생", "password": "pass12345", "password2": "pass99999"})
+        assert "서로 달라요" in bad.text
+        ok = c.post(path, data={"username": "동생", "password": "pass12345", "password2": "pass12345"})
+        assert "가입 완료" in ok.text and "/mcp" in ok.text
+        assert c.get(path).status_code == 410  # 한 번만
+        sib = login(c, "동생", "pass12345")
+        assert "동생" in call(c, sib, "whoami")
+        assert call(c, sib, "invite_list").startswith("🔒")
+        lst = call(c, owner, "invite_list")
+        assert "가입 완료 (동생)" in lst
+        out2 = call(c, owner, "user_invite", {"note": "삼촌"})
+        assert "1개" in call(c, owner, "invite_revoke", {"code_or_note": "삼촌"})
+        assert c.get(urlparse(re.search(r"(http://localhost/join/\S+)", out2).group(1)).path).status_code == 410
+        assert c.get("/join/nonexistent").status_code == 410
     print("OAUTH_FLOW_OK")
 
 

@@ -1080,6 +1080,86 @@ async def user_update(
 
 
 @mcp.tool()
+@needs("admin")
+async def user_invite(
+    note: str = "",
+    days: int = 3,
+    allow_nas_files: bool = False,
+    allow_nas_status: bool = False,
+    allow_photos: bool = False,
+    allow_gemini: bool = False,
+    allow_location_devices: list[str] | None = None,
+) -> str:
+    """가족·친구 초대 링크를 만듭니다 (주인만). 받은 사람이 링크를 열어 직접 아이디·비밀번호를 정해 가입합니다.
+    링크는 한 번만 쓸 수 있고 기한이 지나면 못 씁니다. 결과의 링크를 주인에게 보여 주고 카톡 등으로 보내라고 안내하세요.
+    기본 권한은 검색·유튜브·기억·가격 추적이고, 나머지는 허용할 때만 줍니다.
+
+    Args:
+        note: 누구에게 보내는지 메모 (예: "엄마")
+        days: 링크 유효 기간 (일, 1~30, 기본 3일)
+        allow_nas_files: NAS 파일 찾기/저장 허용
+        allow_nas_status: NAS 상태 보기 허용
+        allow_photos: 사진 정리 허용
+        allow_gemini: 주인 Gemini 키로 제미니 쓰기 허용
+        allow_location_devices: 위치 기록에서 볼 수 있는 Traccar 기기 이름 (보통 본인 폰 하나)
+    """
+    if not OAUTH:
+        return "❌ 초대 링크는 PUBLIC_URL 과 OWNER_PASSWORD 가 설정돼 있어야 써요."
+    from . import invites
+
+    perms = list(users.DEFAULT_PERMS)
+    for flag, p in ((allow_nas_files, "nas_files"), (allow_nas_status, "nas_status"), (allow_photos, "photos"),
+                    (allow_gemini, "gemini")):
+        if flag:
+            perms.append(p)
+    if allow_location_devices:
+        perms.append("location")
+    inv = invites.create(perms, days, note, allow_location_devices)
+    import datetime as _dt
+
+    until = _dt.datetime.fromtimestamp(inv["expires"]).strftime("%m월 %d일 %H:%M")
+    return (f"✅ 초대 링크 ({inv['note'] or '메모 없음'}) — {until}까지, 한 번만 쓸 수 있어요\n{invites.link(inv['code'])}\n\n"
+            f"권한: {', '.join(users.PERMS[p] for p in inv['perms'])}\n"
+            "이 링크를 카톡으로 보내 주세요. 받은 사람이 열어서 아이디·비밀번호를 정하면 가입되고, "
+            "가입 화면에 Claude 연결 방법도 나와요.")
+
+
+@mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
+@needs("admin")
+async def invite_list() -> str:
+    """만든 초대 링크와 상태(대기 중·가입 완료·기한 지남·취소됨)를 보여줍니다 (주인만)."""
+    from . import invites
+    import datetime as _dt
+
+    invs = invites.all_invites()
+    if not invs:
+        return "만든 초대 링크가 없어요."
+    out = []
+    for i in invs[:30]:
+        st = invites.status(i)
+        until = _dt.datetime.fromtimestamp(i["expires"]).strftime("%m/%d %H:%M")
+        line = f"- {i['note'] or '(메모 없음)'} · {st} · ~{until} · 코드 {i['code'][:6]}"
+        if st == "대기 중":
+            line += f"\n  {invites.link(i['code'])}"
+        out.append(line)
+    return "\n".join(out)
+
+
+@mcp.tool()
+@needs("admin")
+async def invite_revoke(code_or_note: str) -> str:
+    """아직 안 쓴 초대 링크를 취소합니다 (주인만). 코드 앞 6글자나 메모(예: "엄마")로 지정.
+
+    Args:
+        code_or_note: invite_list 의 코드 앞부분 또는 메모
+    """
+    from . import invites
+
+    n = invites.revoke(code_or_note)
+    return f"✅ 초대 {n}개를 취소했어요." if n else "대기 중인 그런 초대가 없어요."
+
+
+@mcp.tool()
 async def change_my_password(current_password: str, new_password: str) -> str:
     """로그인한 사용자가 자기 비밀번호를 바꿉니다 (가족 누구나). 바꾸면 다른 기기의 로그인은 끊깁니다.
     주인 계정의 비밀번호는 NAS 설정(OWNER_PASSWORD)에서만 바꿀 수 있어요.
@@ -1125,6 +1205,10 @@ if OAUTH:
 
     mcp.custom_route("/login", methods=["GET"])(login_get)
     mcp.custom_route("/login", methods=["POST"])(login_post)
+    from .invites import join_get, join_post
+
+    mcp.custom_route("/join/{code}", methods=["GET"])(join_get)
+    mcp.custom_route("/join/{code}", methods=["POST"])(join_post)
 
 
 @mcp.custom_route("/health", methods=["GET"])

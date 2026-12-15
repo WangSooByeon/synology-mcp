@@ -23,7 +23,7 @@ Claude나 Gemini가 **네이버 블로그·쇼핑·웹을 직접 검색하고 �
 | 사진 정리 | `photo_organize_plan` / `photo_find_duplicates` / `photo_apply` / `photo_undo` | 촬영일별 폴더 정리, 날짜형 이름 바꾸기, 똑같은 사진 찾기. **항상 계획을 먼저 보여주고 승인 후 실행**, 되돌리기 가능, 삭제 없음 |
 | 위치 기록 | `location_devices` / `location_now` / `location_timeline` / `location_export` | Traccar에 쌓인 휴대폰 위치로 날짜별 머문 곳(식당·카페 이름까지)·이동 거리 정리, 여행 일지, GPX·지도 파일을 NAS(원드라이브 동기화 폴더)에 저장 |
 | 알림 | `notify_test` / `telegram_find_chat_ids` | 텔레그램·ntfy 시험 알림과 원인 안내, 봇에게 말 건 사람의 chat id 찾기 (가족 등록용) |
-| 사용자 관리 | `whoami` / `user_add` / `user_list` / `user_update` / `user_remove` / `change_my_password` | 가족 계정 만들기·권한·비밀번호 지정/재발급·삭제 (주인만), 본인 비밀번호 바꾸기 (누구나) |
+| 사용자 관리 | `user_invite` / `invite_list` / `invite_revoke` / `whoami` / `user_add` / `user_list` / `user_update` / `user_remove` / `change_my_password` | 가족 계정 만들기·권한·비밀번호 지정/재발급·삭제 (주인만), 본인 비밀번호 바꾸기 (누구나) |
 | 댓글 (기본 꺼짐) | `comment_preview` / `comment_post` / `comment_history` / `naver_login_status` | 블로그 글을 읽고 댓글 초안 → **사용자가 승인한 것만** 한 건씩 게시 |
 
 협찬 판별은 "소정의 원고료", "제품을 제공받아", "쿠팡 파트너스", "체험단" 같은 표기를 찾아서 합니다. "내돈내산" 표기는 반대로 표시해 줍니다.
@@ -114,6 +114,10 @@ https://arari.synology.me:8443/mcp
   ```json
   { "mcpServers": { "naver": { "httpUrl": "https://arari.synology.me:8443/mcp" } } }
   ```
+
+### 가족·친구 초대 링크 (추천)
+Claude에게 **"엄마 초대 링크 만들어줘"** → 나온 링크(`https://내주소/join/...`)를 카톡으로 보내면, 받은 사람이 열어서 직접 아이디·비밀번호를 정해 가입해요. 링크는 한 번만 쓸 수 있고 기본 3일 뒤 만료돼요. 가입 화면에 Claude 연결 방법도 나와요. 가입하면 주인에게 알림이 와요.
+- "초대 목록 보여줘" (`invite_list`), "엄마 초대 취소해줘" (`invite_revoke`)
 
 ### 가족·친구 추가하기 (5~6명)
 각자 **자기 Claude(또는 Gemini) 계정**에 위와 같은 방법으로 커넥터를 추가하고, 주인이 만들어 준 아이디/비밀번호로 로그인하면 됩니다.
