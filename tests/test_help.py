@@ -27,3 +27,9 @@ def test_set_my_alerts(setting, data_dir):
         users.current.reset(tok)
     u = users.get("지수")
     assert u.ntfy_url == "https://ntfy.sh/jisu" and u.telegram_chat_id == "123"
+
+
+def test_help_topic_keywords(setting, data_dir):
+    out = asyncio.run(server.help("가격"))
+    assert "최저가" in out and "사진 정리" not in out
+    assert "카톡 알림 연결" in out

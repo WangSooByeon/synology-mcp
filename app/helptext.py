@@ -46,7 +46,11 @@ def build(user, topic: str = "") -> str:
     perms = [p for p in SECTIONS if user.can(p)]
     if topic:
         t = topic.strip()
-        hit = [p for p in perms if t in p or t in SECTIONS[p][0]]
+        words = {"research": "검색 후기 리서치 유튜브 블로그", "memory": "기억 메모", "price": "가격 최저가 추적 알림 쇼핑 카톡",
+                 "nas_files": "파일 NAS", "nas_status": "상태 NAS", "photos": "사진", "location": "위치 여행 경로",
+                 "gemini": "제미니", "openrouter": "AI 딥시크", "naver_login": "웹소설 네이버", "comments": "댓글",
+                 "admin": "가족 초대 계정 관리 비밀번호"}
+        hit = [p for p in perms if t in p or t in SECTIONS[p][0] or any(w in t or t in w for w in words.get(p, "").split())]
         if hit:
             perms = hit
     out = [f"# {name} 님 도움말", "Claude에게 아래처럼 편하게 말하면 돼요. 정확한 명령어는 없어도 돼요.", ""]
