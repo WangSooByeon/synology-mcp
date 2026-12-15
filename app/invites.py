@@ -147,7 +147,7 @@ def _done(name: str) -> HTMLResponse:
                         '<li>Claude 앱 → 설정 → 커넥터 → <b>커스텀 커넥터 추가</b></li>'
                         f'<li>주소에 <code>{url}</code> 입력</li>'
                         '<li>연결 → 로그인 화면에서 방금 만든 아이디·비밀번호 입력</li></ol>'
-                        '<p>비밀번호는 나중에 Claude에게 "내 비밀번호 바꿔줘"라고 하면 바꿀 수 있어요.</p></div></body></html>',
+                        '<p>연결한 뒤 Claude에게 <b>"도움말 보여줘"</b>라고 하면 쓸 수 있는 기능과 말하는 법이 나와요. 비밀번호는 "내 비밀번호 바꿔줘"로 바꿀 수 있어요.</p></div></body></html>',
                         headers=_HDR)
 
 

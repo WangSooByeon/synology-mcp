@@ -1,0 +1,69 @@
+"""사람마다 자기 권한에 맞춘 도움말."""
+
+from __future__ import annotations
+
+from .config import settings
+
+# 권한별: (제목, 이렇게 말해 보세요 예시들)
+SECTIONS: dict[str, tuple[str, list[str]]] = {
+    "research": ("🔎 검색·후기 정리", [
+        "\"로봇청소기 추천해줘, 협찬 글은 빼고\"",
+        "\"제주 애월 맛집 블로그 후기 정리해줘\"",
+        "\"이 블로그 글 요약해줘 https://...\"",
+        "\"이 제품 유튜브 리뷰 요약해줘\"",
+    ]),
+    "memory": ("🧠 나만의 기억", [
+        "\"나는 가성비보다 디자인을 더 봐, 기억해줘\"",
+        "\"내가 전에 찾아본 공기청정기 뭐였지?\"",
+        "\"기억해 둔 거 보여줘\" / \"그 기억 지워줘\"",
+    ]),
+    "price": ("💸 최저가 추적·알림", [
+        "\"로지텍 M650 최저가 알려줘\"",
+        "\"이 상품 가격 추적해줘, 4만원 아래면 알려줘\" (쇼핑몰 상품 주소를 줘도 돼요)",
+        "\"추적 중인 상품 보여줘\" / \"지금 가격 다시 확인해줘\"",
+        "\"알림 시험해줘\"",
+    ]),
+    "nas_files": ("📁 NAS 파일", ["\"NAS에서 보험 서류 찾아줘\"", "\"방금 정리한 거 NAS에 저장해줘\""]),
+    "nas_status": ("🖥️ NAS 상태", ["\"NAS 상태 어때?\" (용량·온도·디스크 건강)"]),
+    "photos": ("🖼️ 사진 정리", ["\"2024년 사진 날짜별로 정리 계획 보여줘\"", "\"똑같은 사진 찾아줘\" (지우지 않고 따로 모아요)"]),
+    "location": ("📍 위치 기록", ["\"어제 내가 다닌 곳 정리해줘\"", "\"이번 여행 경로 NAS에 저장해줘\""]),
+    "gemini": ("✨ 제미니 의견", ["\"이거 제미니한테도 물어보고 비교해줘\""]),
+    "openrouter": ("🤖 다른 AI 의견", ["\"딥시크한테도 물어봐\"", "\"다른 AI 의견도 들어봐\""]),
+    "naver_login": ("📚 네이버 로그인으로 읽기", ["\"이 네이버 웹소설 회차 읽어줘 https://...\""]),
+    "comments": ("💬 블로그 댓글 (승인 후 한 건씩)", ["\"이 글에 댓글 초안 써줘\" → 확인 후 \"좋아, 달아줘\""]),
+    "admin": ("👑 가족 관리 (주인)", [
+        "\"엄마 초대 링크 만들어줘\" / \"초대 목록 보여줘\"",
+        "\"등록된 계정 보여줘\" / \"아빠한테 NAS 파일도 허용해줘\"",
+        "\"엄마 비밀번호를 ○○○○○○○○로 바꿔줘\"",
+        "\"텔레그램 chat id 찾아줘\" (가족 알림 연결용)",
+    ]),
+}
+
+
+def build(user, topic: str = "") -> str:
+    is_owner = user.name == "owner"
+    name = settings.owner_id if is_owner else user.name
+    perms = [p for p in SECTIONS if user.can(p)]
+    if topic:
+        t = topic.strip()
+        hit = [p for p in perms if t in p or t in SECTIONS[p][0]]
+        if hit:
+            perms = hit
+    out = [f"# {name} 님 도움말", "Claude에게 아래처럼 편하게 말하면 돼요. 정확한 명령어는 없어도 돼요.", ""]
+    for p in perms:
+        title, ex = SECTIONS[p]
+        out.append(f"## {title}")
+        out += [f"- {e}" for e in ex]
+        out.append("")
+    out += [
+        "## ⚙️ 내 설정",
+        "- 비밀번호 바꾸기: \"내 비밀번호 바꿔줘\" (지금 비밀번호와 새 비밀번호를 말하면 돼요)"
+        if not is_owner else "- 주인 비밀번호: NAS 프로젝트 설정의 OWNER_PASSWORD 에서 바꿔요",
+    ]
+    if user.can("price"):
+        out.append("- 가격 알림 받기: 폰에 ntfy 앱을 깔고 \"내 알림을 ntfy 주소 ○○로 해줘\", "
+                   "또는 텔레그램 봇에 '안녕'을 보낸 뒤 주인에게 chat id 연결을 부탁하세요")
+    locked = [SECTIONS[p][0] for p in SECTIONS if p not in [q for q in SECTIONS if user.can(q)] and p != "admin"]
+    if locked and not is_owner:
+        out += ["", "## 🔒 주인에게 부탁하면 쓸 수 있는 기능", "- " + ", ".join(locked)]
+    return "\n".join(out)

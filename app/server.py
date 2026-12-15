@@ -54,7 +54,8 @@ mcp = MCPServer(
         "일반 정보 질문에는 research(mode='general')를 먼저 쓰세요. 결과의 [번호]로 출처를 달고, "
         "협찬 표시 글은 신뢰도를 낮게 보세요. 특정 글을 더 자세히 보려면 read_page를 쓰세요. "
         "사용자가 취향이나 조건을 말하면 memory_save(kind='preference')로 기억해 두세요. "
-        "여러 사람이 각자 로그인해서 쓰는 서버이고, 기억과 가격 추적은 사람마다 따로입니다."
+        "여러 사람이 각자 로그인해서 쓰는 서버이고, 기억과 가격 추적은 사람마다 따로입니다. "
+        "사용자가 '뭘 할 수 있어?', '도움말', '사용법'을 물으면 help 도구 결과를 보여 주세요."
     ),
     **_auth_kwargs,
 )
@@ -1185,6 +1186,39 @@ async def invite_revoke(code_or_note: str) -> str:
 
     n = invites.revoke(code_or_note)
     return f"✅ 초대 {n}개를 취소했어요." if n else "대기 중인 그런 초대가 없어요."
+
+
+@mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
+async def help(topic: str = "") -> str:
+    """도움말: 지금 로그인한 사람이 쓸 수 있는 기능과 '이렇게 말해 보세요' 예시를 보여줍니다.
+    "뭘 할 수 있어?", "도움말", "사용법 알려줘" 같은 질문에 쓰고, 결과를 읽기 좋게 그대로 보여 주세요.
+
+    Args:
+        topic: 특정 기능만 보고 싶을 때 (예: "가격", "사진"). 비우면 전체
+    """
+    from . import helptext
+
+    return helptext.build(users.me(), topic)
+
+
+@mcp.tool()
+async def set_my_alerts(ntfy_url: str | None = None, telegram_chat_id: str | None = None) -> str:
+    """내 가격 알림을 받을 곳을 직접 정합니다 (가족 누구나). 주인 알림은 NAS 설정에서 바꿔요.
+
+    Args:
+        ntfy_url: ntfy 앱 주소 (예: https://ntfy.sh/내토픽이름). 빈 문자열이면 끔
+        telegram_chat_id: 텔레그램 chat id (숫자). 빈 문자열이면 끔
+    """
+    u = users.me()
+    if u.name == users.OWNER:
+        return "주인 알림은 NAS 프로젝트 설정의 TELEGRAM_CHAT_ID / NTFY_URL 로 정해요."
+    if ntfy_url and not ntfy_url.startswith(("https://", "http://")):
+        return "❌ ntfy 주소는 https:// 로 시작해야 해요 (예: https://ntfy.sh/내토픽)."
+    if telegram_chat_id and not telegram_chat_id.strip().lstrip("-").isdigit():
+        return "❌ 텔레그램 chat id 는 숫자예요."
+    u = users.update(u.name, ntfy_url=ntfy_url, telegram_chat_id=telegram_chat_id)
+    return (f"✅ 알림 설정: ntfy {'켬' if u.ntfy_url else '끔'}, 텔레그램 {'켬' if u.telegram_chat_id else '끔'}\n"
+            "\"알림 시험해줘\"로 잘 오는지 확인해 보세요.")
 
 
 @mcp.tool()
