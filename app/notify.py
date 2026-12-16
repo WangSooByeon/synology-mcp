@@ -61,7 +61,7 @@ def inbox_mark_read(user: str) -> None:
     db.conn().execute("UPDATE alerts SET read=1 WHERE user=? AND read=0", (user,))
 
 
-async def send(title: str, body: str, url: str = "", user: str = "owner") -> bool:
+async def send(title: str, body: str, url: str = "", user: str = "owner", kakao: bool = True) -> bool:
     ok = False
     try:
         inbox_add(user, title, body, url)
@@ -71,7 +71,7 @@ async def send(title: str, body: str, url: str = "", user: str = "owner") -> boo
     try:
         from . import kakaotalk
 
-        if kakaotalk.available() and kakaotalk.linked(user):
+        if kakao and kakaotalk.available() and kakaotalk.linked(user):
             await kakaotalk.send(user, title, body, url)
     except Exception as e:  # noqa: BLE001
         log.warning("카톡 알림 실패: %s", e)
