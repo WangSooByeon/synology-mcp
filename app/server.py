@@ -702,6 +702,44 @@ async def ask_openrouter(question: str, context: str = "", model: str = "") -> s
     return f"## {r['model']} 답변 (OpenRouter)\n\n{r['text']}"
 
 
+
+@mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
+@needs("openrouter")
+async def compare_ai(question: str, context: str = "", models: str = "", count: int = 3) -> str:
+    """같은 질문을 여러 AI(서로 다른 회사 모델)에게 동시에, 서로의 답을 모르게 따로 물어서 나란히 보여 줍니다.
+    사용자가 "AI들한테 비교해 줘", "여러 AI 의견 들어봐", "AI 비교" 라고 할 때 쓰세요.
+    기본은 OpenRouter 무료 모델이라 돈이 들지 않아요. AI끼리 토론시키지 않고 따로 받는 게 핵심입니다
+    (서로 맞장구만 치며 한쪽으로 쏠리는 걸 막기 위해).
+
+    받은 뒤에는 당신(Claude)도 직접 답을 낸 다음, 아래 순서로 짧게 정리해 주세요:
+    1) 모두 같은 말을 하는 부분  2) 서로 다른 부분과 어느 쪽 근거가 나은지  3) 확인이 필요한 부분.
+    마지막 결정은 사용자에게 맡기고, 일을 더 키우는 제안은 하지 마세요.
+
+    Args:
+        question: 질문
+        context: 함께 줄 참고 자료 (선택)
+        models: 비우면 무료 모델 중 서로 다른 회사 것으로 자동 선택. 쉼표로 여러 개 지정 가능.
+            짧은 이름("deepseek, qwen, llama")은 그 회사 무료 모델, 전체 ID("openai/gpt-5-mini")는 그 모델(유료일 수 있음)
+        count: 자동 선택할 모델 수 (1~5, 기본 3)
+    """
+    from . import openrouter
+
+    prompt = question if not context else f"{question}\n\n[참고 자료]\n{context[:60000]}"
+    try:
+        res = await openrouter.ask_many(prompt, system="한국어로 간결하고 정확하게 답하세요. 모르면 모른다고 하세요.",
+                                        models=models.split(",") if models.strip() else None, n=count)
+    except openrouter.OpenRouterError as e:
+        return f"❌ {e}"
+    except Exception as e:  # noqa: BLE001
+        return f"❌ OpenRouter 호출 실패: {type(e).__name__}: {e}"
+    ok = sum(1 for r in res if "text" in r)
+    out = [f"# AI {len(res)}곳에 따로 물어본 결과 (답 {ok}개)"]
+    for i, r in enumerate(res, 1):
+        out.append(f"\n## {i}. {r['model']}\n")
+        out.append(r["text"] if "text" in r else f"❌ {r['error']}")
+    out.append("\n---\n이제 Claude의 답과 함께 공통점·차이점·확인할 점을 정리해 주세요.")
+    return "\n".join(out)
+
 # ---- 사진 정리 ----------------------------------------------------------------
 
 
