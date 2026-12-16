@@ -1258,6 +1258,37 @@ async def kakao_alert_connect() -> str:
 
 
 @mcp.tool()
+async def send_me_message(title: str, body: str, url: str = "") -> str:
+    """나에게 메시지 보내기 (가족 누구나, 자기 자신에게만). 요약·메모·정기 리포트를 내 카톡(연결돼 있으면),
+    텔레그램·ntfy, Claude 알림함으로 보냅니다. 긴 글은 카톡에서 여러 개로 나눠 가요 (최대 8개, 약 1,500자).
+    "이거 카톡으로 보내줘", "요약해서 나한테 보내줘"에 쓰세요. 카톡에서 잘 보이게 짧은 줄 위주로 쓰세요.
+
+    Args:
+        title: 제목 (예: "📊 AI 반도체 주간 요약")
+        body: 본문
+        url: 같이 열 링크 (선택)
+    """
+    from . import kakaotalk, notify
+
+    if not title.strip() or not body.strip():
+        return "❌ 제목과 본문을 넣어 주세요."
+    if len(body) > 6000:
+        return "❌ 본문이 너무 길어요 (6,000자 이하)."
+    me_ = users.me().name
+    kakao_note = ""
+    if kakaotalk.available() and kakaotalk.linked(me_):
+        try:
+            await kakaotalk.send(me_, title, body, url)
+            kakao_note = "카톡 ✅"
+        except Exception as e:  # noqa: BLE001
+            kakao_note = f"카톡 ❌ ({e})"
+    else:
+        kakao_note = "카톡 미연결 (\"카톡 알림 연결해줘\")"
+    await notify.send(title, body, url, user=me_, kakao=False)
+    return f"✅ 보냈어요: {kakao_note}, Claude 알림함 ✅ (텔레그램·ntfy는 설정돼 있으면 함께)"
+
+
+@mcp.tool()
 async def kakao_alert_disconnect() -> str:
     """내 카톡 알림 연결을 끊습니다. 알림은 Claude 알림함에는 계속 쌓여요."""
     from . import kakaotalk

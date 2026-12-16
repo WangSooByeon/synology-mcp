@@ -68,6 +68,7 @@ def build(user, topic: str = "") -> str:
         out.append("- 알림: 따로 설정 안 해도 Claude 알림함에 쌓여요. \"새 알림 있어?\"라고 물어보세요.")
         out.append("- 카톡으로도 받기: \"카톡 알림 연결해줘\" → 나온 링크에서 카카오 로그인·동의 한 번이면 끝 "
                    "(끄기: \"카톡 알림 꺼줘\")")
+        out.append("- 나에게 보내기: \"이 요약 카톡으로 보내줘\" (긴 글은 여러 개로 나눠 가요)")
     locked = [SECTIONS[p][0] for p in SECTIONS if p not in [q for q in SECTIONS if user.can(q)] and p != "admin"]
     if locked and not is_owner:
         out += ["", "## 🔒 주인에게 부탁하면 쓸 수 있는 기능", "- " + ", ".join(locked)]

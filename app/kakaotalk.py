@@ -100,22 +100,54 @@ async def _access(user: str, client: httpx.AsyncClient) -> str:
     return r.json()["access_token"]
 
 
+MAX_PARTS = 8  # 긴 글은 카톡 글자 수 제한(200자) 때문에 나눠 보냄
+
+
+def _split(text: str, size: int = 190, parts: int = MAX_PARTS) -> list[str]:
+    """줄 단위로 size 글자 이하 조각으로 나눈다. 너무 길면 parts 개에서 자르고 '…(이하 생략)'."""
+    chunks: list[str] = []
+    cur = ""
+    for line in text.splitlines() or [""]:
+        while len(line) > size:
+            if cur:
+                chunks.append(cur)
+                cur = ""
+            chunks.append(line[:size])
+            line = line[size:]
+        if cur and len(cur) + 1 + len(line) > size:
+            chunks.append(cur)
+            cur = line
+        else:
+            cur = f"{cur}\n{line}" if cur else line
+    if cur.strip():
+        chunks.append(cur)
+    chunks = [c for c in chunks if c.strip()] or [text[:size]]
+    if len(chunks) > parts:
+        chunks = chunks[:parts]
+        chunks[-1] = chunks[-1][: size - 10] + "\n…(이하 생략)"
+    if len(chunks) > 1:
+        n = len(chunks)
+        chunks = [f"({i}/{n}) {c}"[:200] for i, c in enumerate(chunks, 1)]
+    return chunks
+
+
 async def send(user: str, title: str, body: str, url: str = "") -> None:
     text = f"{title}\n{body}" + (f"\n{url}" if url else "")
     link = settings.public_url.rstrip("/") or "https://www.kakao.com"
-    tmpl = {"object_type": "text", "text": text[:190], "link": {"web_url": url or link, "mobile_web_url": url or link},
-            "button_title": "자세히 보기"}
     async with httpx.AsyncClient(timeout=15) as c:
         token = await _access(user, c)
-        r = await c.post(f"{API}/v2/api/talk/memo/default/send", headers={"Authorization": f"Bearer {token}"},
-                         data={"template_object": json.dumps(tmpl, ensure_ascii=False)})
-    if r.status_code == 401:
-        unlink(user)
-        raise KakaoError("카톡 연결이 풀렸어요. \"카톡 알림 연결해줘\"로 다시 연결해 주세요.")
-    if r.status_code == 403:
-        raise KakaoError("카카오 앱 설정에서 '카카오톡 메시지 전송(talk_message)' 동의항목을 켜 주세요.")
-    if r.status_code >= 400:
-        raise KakaoError(f"카톡 보내기 실패 {r.status_code}: {r.text[:150]}")
+        for part in _split(text):
+            tmpl = {"object_type": "text", "text": part, "link": {"web_url": url or link, "mobile_web_url": url or link},
+                    "button_title": "자세히 보기"}
+            r = await c.post(f"{API}/v2/api/talk/memo/default/send", headers={"Authorization": f"Bearer {token}"},
+                             data={"template_object": json.dumps(tmpl, ensure_ascii=False)})
+            if r.status_code == 401:
+                unlink(user)
+                raise KakaoError("카톡 연결이 풀렸어요. \"카톡 알림 연결해줘\"로 다시 연결해 주세요.")
+            if r.status_code == 403:
+                raise KakaoError("카카오 앱 설정에서 '카카오톡 메시지 전송(talk_message)' 동의항목을 켜 주세요.")
+            if r.status_code >= 400:
+                raise KakaoError(f"카톡 보내기 실패 {r.status_code}: {r.text[:150]}")
 
 
 # ---- 연결 페이지 -----------------------------------------------------------------
