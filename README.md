@@ -14,6 +14,7 @@ Claude나 Gemini가 **네이버 블로그·쇼핑·웹을 직접 검색하고 �
 | | `web_search` | 일반 웹 검색 (Tavily → 다음 → DuckDuckGo). 네이버 화면 검색이 막히면 Tavily로 네이버 블로그·카페·뉴스를 대신 찾음 |
 | | `read_page` | 페이지 본문만 깔끔하게 추출 (네이버 블로그 iframe 처리, 필요하면 헤드리스 브라우저, 주인은 네이버 로그인으로 웹소설·카페도) |
 | 다른 AI | `ask_openrouter` | OpenRouter로 DeepSeek·Qwen·Llama 등 다른 AI(기본 무료 모델 자동)에게 물어보고 비교 (주인 키, 기본 주인만) |
+| AI 비교 | `compare_ai` | 같은 질문을 서로 다른 회사 AI 여러 곳(기본 무료 모델 3곳)에 동시에 따로 물어 나란히 보여 주고, Claude가 공통점·차이점 정리 (OpenRouter 권한) |
 | 제미니 | `ask_gemini` | Claude가 Google Gemini에게 두 번째 의견을 물어보고(구글 검색 출처 포함) 자기 답과 비교 (주인 API 키, 기본 주인만) |
 | 유튜브 | `youtube_search` | 유튜브 영상 검색 (리뷰 영상 찾기) |
 | | `youtube_transcript` | 영상 자막을 타임스탬프와 함께 가져와 요약할 수 있게 해 줌 |
