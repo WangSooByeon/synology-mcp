@@ -30,6 +30,7 @@ PERMS = {
     "memory": "자기 기억 저장/검색",
     "price": "자기 가격 추적·알림",
     "nas_files": "NAS 파일 찾기·읽기·저장",
+    "notes": "내 노트(옵시디언 폴더) 보기·쓰기",
     "nas_status": "NAS 상태 보기",
     "photos": "NAS 사진 정리 (파일 이동)",
     "comments": "주인 네이버 계정으로 댓글 달기",
@@ -56,7 +57,9 @@ class User:
     active: bool = True
 
     def can(self, perm: str) -> bool:
-        return self.name == OWNER or perm in self.perms
+        if self.name == OWNER or perm in self.perms:
+            return True
+        return perm == "notes" and "nas_files" in self.perms  # NAS 파일 권한이면 노트도
 
 
 _lock = threading.Lock()

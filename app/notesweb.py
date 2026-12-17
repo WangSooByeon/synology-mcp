@@ -1,7 +1,8 @@
-"""/notes: 옵시디언 보관함 노트를 브라우저로 보는 페이지 (읽기 전용).
+"""/notes: 옵시디언 보관함 노트를 브라우저로 보고, 덧붙이고, 고치는 페이지.
 
-옵시디언 앱 없이 폰·노트북 브라우저에서 본다. MCP 계정으로 로그인하고, 'nas_files' 권한이 있는 사람만 볼 수 있다.
-쓰기는 Claude(obsidian_write)로만 한다.
+옵시디언 앱 없이 폰·노트북 브라우저(피클 같은 AI 비서의 브라우저 포함)에서 쓴다.
+MCP 계정으로 로그인하고, 'notes' 권한(또는 nas_files)이 있는 사람만. 지우기는 없고,
+통째로 고치면 이전 내용은 보관함 .trash 에 남는다.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ from .nasfiles import NasError
 
 COOKIE = "notes_session"
 SESSION_DAYS = 30
-_sessions: dict[str, tuple[str, float]] = {}
+_sessions: dict[str, tuple[str, float, str]] = {}  # 토큰 → (사용자, 만료, csrf)
 _fails: dict[str, list[float]] = {}
 _md = MarkdownIt("commonmark", {"html": False, "linkify": False}).enable("table").enable("strikethrough")
 _WIKI = re.compile(r"\[\[([^\[\]|#]+)(?:#[^\[\]|]*)?(?:\|([^\[\]]+))?\]\]")
@@ -37,6 +38,8 @@ main{{max-width:760px;margin:0 auto;padding:16px 18px 60px}}
 header{{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:12px}}
 header a.home{{font-weight:700;color:#1f2328;text-decoration:none;font-size:18px}}
 form.s{{flex:1;display:flex;gap:6px;min-width:200px}}
+textarea{{width:100%;box-sizing:border-box;padding:10px;border:1px solid #d0d7de;border-radius:10px;font-size:15px;font-family:inherit}}
+summary{{cursor:pointer;font-weight:600}}
 input{{flex:1;padding:10px;border:1px solid #d0d7de;border-radius:10px;font-size:16px;box-sizing:border-box;width:100%}}
 button{{padding:10px 14px;border:0;border-radius:10px;background:#7c5cff;color:#fff;font-size:15px;font-weight:600}}
 .card{{background:#fff;border-radius:14px;padding:18px;box-shadow:0 2px 12px rgba(0,0,0,.06)}}
@@ -94,7 +97,17 @@ def _user(request: Request):
         _sessions.pop(tok, None)
         return None
     u = users.owner() if s[0] == users.OWNER else users.get(s[0])
-    return u if u and u.can("nas_files") else None
+    return u if u and u.active is not False and u.can("notes") else None
+
+
+def _csrf(request: Request) -> str:
+    s = _sessions.get(request.cookies.get(COOKIE, ""))
+    return s[2] if s else ""
+
+
+def _csrf_ok(request: Request, form) -> bool:
+    want = _csrf(request)
+    return bool(want) and secrets.compare_digest(want, str(form.get("csrf", "")))
 
 
 def _login_page(error: str = "", status: int = 200) -> HTMLResponse:
@@ -120,10 +133,10 @@ async def notes_login(request: Request) -> Response:
     if not u:
         q.append(now)
         return _login_page("아이디 또는 비밀번호가 맞지 않아요.", 401)
-    if not u.can("nas_files"):
-        return _login_page("이 계정은 노트를 볼 권한이 없어요. 주인에게 NAS 파일 권한을 부탁하세요.", 403)
+    if not u.can("notes"):
+        return _login_page("이 계정은 노트 권한이 없어요. 주인에게 노트 권한을 부탁하세요.", 403)
     tok = secrets.token_urlsafe(32)
-    _sessions[tok] = (u.name, now + SESSION_DAYS * 86400)
+    _sessions[tok] = (u.name, now + SESSION_DAYS * 86400, secrets.token_urlsafe(16))
     r = RedirectResponse("/notes", status_code=303)
     r.set_cookie(COOKIE, tok, max_age=SESSION_DAYS * 86400, httponly=True, samesite="lax",
                  secure=settings.public_url.startswith("https"), path="/notes")
@@ -158,7 +171,13 @@ async def notes_home(request: Request) -> Response:
             title = "최근 바뀐 노트"
     except NasError as e:
         return _page("오류", _nav(q) + f'<div class="err">{html.escape(str(e))}</div>', 500)
-    return _page("내 노트", _nav(q) + f'<div class="card"><h3 style="margin-top:0">{title}</h3><div class="list">{rows}</div></div>')
+    new = ("" if q else
+           f'<details class="card" style="margin-top:14px"><summary>➕ 새 노트</summary>'
+           f'<form method="post" action="/notes/new"><input type="hidden" name="csrf" value="{_csrf(request)}">'
+           '<p><input name="n" placeholder="노트 이름 (예: 쇼핑/로봇청소기 비교)" required></p>'
+           '<p><textarea name="content" rows="8" placeholder="내용 (마크다운)"></textarea></p>'
+           '<button>만들기</button></form></details>')
+    return _page("내 노트", _nav(q) + f'<div class="card"><h3 style="margin-top:0">{title}</h3><div class="list">{rows}</div></div>' + new)
 
 
 async def notes_view(request: Request) -> Response:
@@ -169,4 +188,58 @@ async def notes_view(request: Request) -> Response:
         text = obsidian.read(n, 200_000)
     except NasError as e:
         return _page("없음", _nav() + f'<div class="err">{html.escape(str(e))}</div>', 404)
-    return _page(n, _nav() + f'<div class="card"><p class="muted">📝 {html.escape(n)}</p>{render(text)}</div>')
+    c = _csrf(request)
+    hn = html.escape(n)
+    tools = (f'<details class="card" style="margin-top:14px" open><summary>✍️ 끝에 덧붙이기</summary>'
+             f'<form method="post" action="/notes/append"><input type="hidden" name="csrf" value="{c}">'
+             f'<input type="hidden" name="n" value="{hn}">'
+             '<p><textarea name="content" rows="5" placeholder="덧붙일 내용"></textarea></p><button>덧붙이기</button></form></details>'
+             f'<p><a href="/notes/edit?n={quote(n)}">✏️ 전체 고치기</a></p>')
+    return _page(n, _nav() + f'<div class="card"><p class="muted">📝 {hn}</p>{render(text)}</div>' + tools)
+
+
+async def notes_edit(request: Request) -> Response:
+    if not _user(request):
+        return _login_page()
+    n = request.query_params.get("n", "")
+    try:
+        text = obsidian.read(n, 200_000)
+    except NasError as e:
+        return _page("없음", _nav() + f'<div class="err">{html.escape(str(e))}</div>', 404)
+    body = (f'<div class="card"><p class="muted">✏️ {html.escape(n)} 고치기 (이전 내용은 휴지통 .trash 에 남아요)</p>'
+            f'<form method="post" action="/notes/save"><input type="hidden" name="csrf" value="{_csrf(request)}">'
+            f'<input type="hidden" name="n" value="{html.escape(n)}">'
+            f'<p><textarea name="content" rows="24">{html.escape(text)}</textarea></p>'
+            f'<button>저장</button> <a class="muted" href="{html.escape(_link(n))}">취소</a></form></div>')
+    return _page(n, _nav() + body)
+
+
+async def _post(request: Request, mode: str) -> Response:
+    if not _user(request):
+        return _login_page(status=401)
+    form = await request.form()
+    if not _csrf_ok(request, form):
+        return _page("오류", _nav() + '<div class="err">페이지가 오래됐어요. 새로 고침 후 다시 해 주세요.</div>', 403)
+    n = str(form.get("n", "")).strip()
+    content = str(form.get("content", "")).replace("\r\n", "\n")
+    if mode == "append" and not content.strip():
+        return RedirectResponse(_link(n), status_code=303)
+    try:
+        obsidian.write(n, content, mode)
+        p = obsidian.find(n)
+        name = str(p.relative_to(obsidian.vault()))[:-3] if p else n
+    except NasError as e:
+        return _page("오류", _nav() + f'<div class="err">{html.escape(str(e))}</div>', 400)
+    return RedirectResponse(_link(name), status_code=303)
+
+
+async def notes_append(request: Request) -> Response:
+    return await _post(request, "append")
+
+
+async def notes_save(request: Request) -> Response:
+    return await _post(request, "replace")
+
+
+async def notes_new(request: Request) -> Response:
+    return await _post(request, "new")
