@@ -6,6 +6,13 @@ import os
 from dataclasses import dataclass, field
 
 
+def _float(name: str, default: float) -> float:
+    try:
+        return float(os.environ.get(name, default) or 0)
+    except ValueError:
+        return default
+
+
 def _int(name: str, default: int) -> int:
     try:
         return int(os.environ.get(name, default))
@@ -88,6 +95,18 @@ class Settings:
     gemini_api_key: str = field(default_factory=lambda: os.environ.get("GEMINI_API_KEY", "").strip())
     # auto = 그때그때 최신 flash 모델, pro = 최신 pro 모델, 또는 모델 이름 직접
     gemini_model: str = field(default_factory=lambda: os.environ.get("GEMINI_MODEL", "auto").strip())
+    # ---- 카카오톡 채널 챗봇 (카카오 i 오픈빌더 스킬 서버) ----
+    # 스킬 주소 비밀 조각: PUBLIC_URL/kakao/skill/<이 값>. 비워 두면 챗봇이 꺼져 있어요.
+    kakao_skill_secret: str = field(default_factory=lambda: os.environ.get("KAKAO_SKILL_SECRET", "").strip())
+    # 한 사람이 하루에 보낼 수 있는 챗봇 메시지 수
+    kakao_daily_limit: int = field(default_factory=lambda: _int("KAKAO_DAILY_LIMIT", 100))
+    # ---- Claude (Anthropic API, 카톡 챗봇에서 주인/허용된 사람만) ---- https://platform.claude.com
+    anthropic_api_key: str = field(default_factory=lambda: os.environ.get("ANTHROPIC_API_KEY", "").strip())
+    anthropic_model: str = field(default_factory=lambda: os.environ.get("ANTHROPIC_MODEL", "claude-opus-5-5").strip())
+    # low / medium / high: 높을수록 꼼꼼하지만 비쌈
+    anthropic_effort: str = field(default_factory=lambda: os.environ.get("ANTHROPIC_EFFORT", "low").strip())
+    # 한 달 Claude 사용 추정 금액(달러) 한도. 넘으면 그달은 무료 모델로 답함. 0이면 한도 없음
+    claude_monthly_usd: float = field(default_factory=lambda: _float("CLAUDE_MONTHLY_USD", 5.0))
     timezone: str = field(default_factory=lambda: os.environ.get("TZ", "Asia/Seoul"))
 
     # ---- NAS 상태 (DSM API) ----

@@ -1311,7 +1311,7 @@ async def user_update(
 
     Args:
         login_id: 아이디
-        permissions: 새 권한 목록 (research, memory, price, nas_files, notes, nas_status, photos, comments, location, browser, admin 중에서)
+        permissions: 새 권한 목록 (research, memory, price, nas_files, notes, nas_status, photos, comments, location, browser, claude, admin 중에서. claude = 카톡 챗봇에서 주인 키로 Claude, 돈 듦)
         reset_password: True면 비밀번호를 무작위로 새로 만들고 기존 로그인을 모두 끊음
         new_password: 주인이 정한 새 비밀번호 (8자 이상). 기존 로그인은 모두 끊김
         ntfy_url: 가격 알림용 ntfy 주소
@@ -1506,6 +1506,46 @@ async def send_me_message(title: str, body: str, url: str = "") -> str:
 
 
 @mcp.tool()
+async def kakao_chat_link() -> str:
+    """카카오톡 채널 챗봇과 내 계정 연결 (가족 누구나). 6자리 코드를 만들어 주면, 카톡 채널 대화창에
+    "연결 123456"처럼 보내면 끝. 코드는 10분 동안만 쓸 수 있어요. "카톡 챗봇 연결해줘"에 쓰세요."""
+    from . import kakaochat
+
+    if not kakaochat.enabled():
+        return "❌ 카톡 챗봇이 아직 꺼져 있어요. 주인이 NAS 설정에 KAKAO_SKILL_SECRET 을 넣고 카카오 채널을 만들어야 해요."
+    me_ = users.me().name
+    code = kakaochat.new_code(me_)
+    n = kakaochat.linked_count(me_)
+    return (f"카카오톡에서 우리 채널 대화창을 열고 아래처럼 보내 주세요 (10분 안에):\n\n연결 {code}\n\n"
+            + (f"(이미 카톡 {n}곳과 연결돼 있어요. 새로 연결해도 괜찮아요.)" if n else "")
+            + "\n다른 가족은 내 대화를 볼 수 없어요. 대화 기록은 NAS에 60일 보관돼요.")
+
+
+@mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
+async def kakao_chat_history(limit: int = 30, days: int = 7) -> str:
+    """내가 카카오톡 채널 챗봇과 나눈 최근 대화를 봅니다 (자기 것만). "카톡에서 뭐 물어봤었지?",
+    "카톡 챗봇이랑 한 얘기 이어서 해줘"처럼 카톡 대화를 이어받을 때 쓰세요.
+
+    Args:
+        limit: 최대 메시지 수 (1~100)
+        days: 며칠 전까지 (1~60)
+    """
+    import datetime as _dt
+
+    from . import kakaochat
+
+    rows = kakaochat.recent_log(users.me().name, max(1, min(limit, 100)), max(1, min(days, 60)))
+    if not rows:
+        return "최근 카톡 챗봇 대화가 없어요."
+    out = [f"# 카톡 챗봇 대화 (최근 {len(rows)}개)"]
+    for r in rows:
+        when = _dt.datetime.fromtimestamp(r["ts"]).strftime("%m/%d %H:%M")
+        who = "나" if r["role"] == "user" else f"챗봇({r['engine']})"
+        out.append(f"[{when}] {who}: {r['text']}")
+    return "\n".join(out)
+
+
+@mcp.tool()
 async def kakao_alert_disconnect() -> str:
     """내 카톡 알림 연결을 끊습니다. 알림은 Claude 알림함에는 계속 쌓여요."""
     from . import kakaotalk
@@ -1599,11 +1639,17 @@ if OAUTH:
     mcp.custom_route("/notes/new", methods=["POST"])(notes_new)
 
 
+from .kakaochat import skill as _kskill  # noqa: E402
+
+mcp.custom_route("/kakao/skill/{secret}", methods=["POST"])(_kskill)
+
+
 @mcp.custom_route("/health", methods=["GET"])
 async def health(_: Request):
     return JSONResponse({"ok": True, "naver_api": settings.has_naver_api, "gemini": bool(settings.gemini_api_key),
                          "tavily": bool(settings.tavily_api_key), "kakao": bool(settings.kakao_rest_key),
-                         "openrouter": bool(settings.openrouter_api_key)})
+                         "openrouter": bool(settings.openrouter_api_key), "anthropic": bool(settings.anthropic_api_key),
+                         "kakao_bot": bool(settings.kakao_skill_secret)})
 
 
 class SecretPathAuth:
