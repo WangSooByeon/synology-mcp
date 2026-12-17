@@ -8,3 +8,4 @@ uvicorn>=0.30
 youtube-transcript-api>=1.2,<2
 pillow>=11
 pillow-heif>=0.20
+markdown-it-py>=3.0

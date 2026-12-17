@@ -1579,6 +1579,12 @@ if OAUTH:
 
     mcp.custom_route("/kakao/start", methods=["GET"])(_kst)
     mcp.custom_route("/kakao/callback", methods=["GET"])(_kcb)
+    from .notesweb import notes_home, notes_login, notes_logout, notes_view
+
+    mcp.custom_route("/notes", methods=["GET"])(notes_home)
+    mcp.custom_route("/notes/login", methods=["POST"])(notes_login)
+    mcp.custom_route("/notes/logout", methods=["GET"])(notes_logout)
+    mcp.custom_route("/notes/view", methods=["GET"])(notes_view)
 
 
 @mcp.custom_route("/health", methods=["GET"])
