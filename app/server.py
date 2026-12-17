@@ -18,7 +18,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp_types import ToolAnnotations
 
 from . import extract, naver, websearch
-from . import comments, dsm, gemini, shopping, geocode, memory, nasfiles, photos, pricewatch, traccar, users, youtube
+from . import comments, dsm, gemini, shopping, geocode, memory, nasfiles, obsidian, photos, pricewatch, traccar, users, youtube
 from . import research as rs
 from .config import settings
 from .text import truncate
@@ -703,6 +703,61 @@ async def nas_save_note(filename: str, content: str, subfolder: str = "") -> str
     return _nas(run)
 
 
+# ---- 옵시디언 보관함 -------------------------------------------------------------
+
+
+@mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
+@needs("notes")
+async def obsidian_search(query: str, limit: int = 20) -> str:
+    """옵시디언 보관함(NAS의 MCP/옵시디언) 노트를 내용과 제목으로 찾습니다. 지난 기록을 물으면 먼저 이걸로 찾으세요.
+
+    Args:
+        query: 찾을 단어 (여러 단어면 모두 들어간 노트)
+        limit: 최대 개수
+    """
+    return _nas(lambda: obsidian.fmt_search(obsidian.search(query, max(1, min(limit, 50)))))
+
+
+@mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
+@needs("notes")
+async def obsidian_list(folder: str = "", limit: int = 50) -> str:
+    """옵시디언 보관함의 노트 목록 (최근에 바뀐 순).
+
+    Args:
+        folder: 보관함 안의 하위 폴더 (비우면 전체)
+        limit: 최대 개수
+    """
+    return _nas(lambda: obsidian.fmt_list(obsidian.list_notes(folder, max(1, min(limit, 300)))))
+
+
+@mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
+@needs("notes")
+async def obsidian_read(note: str, max_chars: int = 20000) -> str:
+    """옵시디언 노트 하나를 읽습니다.
+
+    Args:
+        note: 노트 이름 (예: "진행 기록" 또는 "[[진행 기록]]")
+        max_chars: 최대 글자 수
+    """
+    return _nas(obsidian.read, note, max(500, min(max_chars, 100000)))
+
+
+@mcp.tool()
+@needs("notes")
+async def obsidian_write(note: str, content: str, mode: str = "append", folder: str = "") -> str:
+    """옵시디언 보관함에 노트를 씁니다. 사용자가 "옵시디언에 정리해줘/기록해줘"라고 하면 쓰세요.
+    비밀번호·API 키·토큰은 절대 쓰지 마세요 (구글 드라이브와 피클로도 동기화돼요).
+    오늘 한 일은 "진행 기록" 노트에 append 로 "## YYYY-MM-DD" 아래 덧붙이세요. 다른 노트는 [[노트 이름]]으로 링크하세요.
+
+    Args:
+        note: 노트 이름 (예: "진행 기록", "쇼핑/로봇청소기 비교")
+        content: 마크다운 내용
+        mode: append(끝에 덧붙이기, 기본) / new(새 노트) / replace(통째로 바꾸기, 이전 내용은 .trash에 보관)
+        folder: 새 노트를 만들 하위 폴더 (선택)
+    """
+    return _nas(obsidian.write, note, content, mode, folder)
+
+
 # ---- NAS 상태 -----------------------------------------------------------------
 
 
@@ -1256,7 +1311,7 @@ async def user_update(
 
     Args:
         login_id: 아이디
-        permissions: 새 권한 목록 (research, memory, price, nas_files, nas_status, photos, comments, location, browser, admin 중에서)
+        permissions: 새 권한 목록 (research, memory, price, nas_files, notes, nas_status, photos, comments, location, browser, admin 중에서)
         reset_password: True면 비밀번호를 무작위로 새로 만들고 기존 로그인을 모두 끊음
         new_password: 주인이 정한 새 비밀번호 (8자 이상). 기존 로그인은 모두 끊김
         ntfy_url: 가격 알림용 ntfy 주소
@@ -1288,6 +1343,8 @@ async def user_invite(
     allow_gemini: bool = False,
     allow_openrouter: bool = False,
     allow_location_devices: list[str] | None = None,
+    allow_notes: bool = False,
+    notes_only: bool = False,
 ) -> str:
     """가족·친구 초대 링크를 만듭니다 (주인만). 받은 사람이 링크를 열어 직접 아이디·비밀번호를 정해 가입합니다.
     링크는 한 번만 쓸 수 있고 기한이 지나면 못 씁니다. 결과의 링크를 주인에게 보여 주고 카톡 등으로 보내라고 안내하세요.
@@ -1302,6 +1359,8 @@ async def user_invite(
         allow_gemini: 주인 Gemini 키로 제미니 쓰기 허용
         allow_openrouter: 주인 OpenRouter 키로 다른 AI 모델 쓰기 허용
         allow_location_devices: 위치 기록에서 볼 수 있는 Traccar 기기 이름 (보통 본인 폰 하나)
+        allow_notes: 내 노트(옵시디언 폴더) 보기·쓰기 허용
+        notes_only: 노트 보기·쓰기만 되는 계정 (피클 같은 AI 비서 앱용. 검색·기억 등 다른 권한 없음)
     """
     if not OAUTH:
         return "❌ 초대 링크는 PUBLIC_URL 과 OWNER_PASSWORD 가 설정돼 있어야 써요."
@@ -1314,6 +1373,10 @@ async def user_invite(
             perms.append(p)
     if allow_location_devices:
         perms.append("location")
+    if allow_notes:
+        perms.append("notes")
+    if notes_only:
+        perms = ["notes"]
     inv = invites.create(perms, days, note, allow_location_devices)
     import datetime as _dt
 
@@ -1524,6 +1587,16 @@ if OAUTH:
 
     mcp.custom_route("/kakao/start", methods=["GET"])(_kst)
     mcp.custom_route("/kakao/callback", methods=["GET"])(_kcb)
+    from .notesweb import notes_append, notes_edit, notes_home, notes_login, notes_logout, notes_new, notes_save, notes_view
+
+    mcp.custom_route("/notes", methods=["GET"])(notes_home)
+    mcp.custom_route("/notes/login", methods=["POST"])(notes_login)
+    mcp.custom_route("/notes/logout", methods=["GET"])(notes_logout)
+    mcp.custom_route("/notes/view", methods=["GET"])(notes_view)
+    mcp.custom_route("/notes/edit", methods=["GET"])(notes_edit)
+    mcp.custom_route("/notes/append", methods=["POST"])(notes_append)
+    mcp.custom_route("/notes/save", methods=["POST"])(notes_save)
+    mcp.custom_route("/notes/new", methods=["POST"])(notes_new)
 
 
 @mcp.custom_route("/health", methods=["GET"])

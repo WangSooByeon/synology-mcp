@@ -24,6 +24,8 @@ SECTIONS: dict[str, tuple[str, list[str]]] = {
         "\"새 알림 있어?\" (가격이 내려가면 Claude 알림함에 쌓여요)",
     ]),
     "nas_files": ("📁 NAS 파일", ["\"NAS에서 보험 서류 찾아줘\"", "\"방금 정리한 거 NAS에 저장해줘\""]),
+    "notes": ("📒 내 노트 (옵시디언 폴더)", ["\"오늘 한 거 옵시디언에 정리해줘\"", "\"옵시디언에서 카톡 알림 설정 찾아줘\"",
+                                       "(브라우저에서 mcp주소/notes 로 보고, 덧붙이고, 고칠 수도 있어요)"]),
     "nas_status": ("🖥️ NAS 상태", ["\"NAS 상태 어때?\" (용량·온도·디스크 건강)"]),
     "photos": ("🖼️ 사진 정리", ["\"2024년 사진 날짜별로 정리 계획 보여줘\"", "\"똑같은 사진 찾아줘\" (지우지 않고 따로 모아요)"]),
     "location": ("📍 위치 기록", ["\"어제 내가 다닌 곳 정리해줘\"", "\"이번 여행 경로 NAS에 저장해줘\""]),
@@ -51,7 +53,7 @@ def build(user, topic: str = "") -> str:
     if topic:
         t = topic.strip()
         words = {"research": "검색 후기 리서치 유튜브 블로그", "memory": "기억 메모", "price": "가격 최저가 추적 알림 쇼핑 카톡",
-                 "nas_files": "파일 NAS", "nas_status": "상태 NAS", "photos": "사진", "location": "위치 여행 경로",
+                 "nas_files": "파일 NAS", "notes": "노트 옵시디언 메모 기록", "nas_status": "상태 NAS", "photos": "사진", "location": "위치 여행 경로",
                  "gemini": "제미니", "openrouter": "AI 딥시크 비교", "browser": "브라우저 조작 사이트 예약 클릭", "naver_login": "웹소설 네이버", "comments": "댓글",
                  "admin": "가족 초대 계정 관리 비밀번호"}
         hit = [p for p in perms if t in p or t in SECTIONS[p][0] or any(w in t or t in w for w in words.get(p, "").split())]
