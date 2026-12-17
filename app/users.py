@@ -37,6 +37,7 @@ PERMS = {
     "gemini": "주인 API 키로 제미니에게 물어보기",
     "openrouter": "주인 OpenRouter 키로 다른 AI 모델에게 물어보기",
     "location": "위치 기록(Traccar) 보기 — 허용된 기기만",
+    "browser": "NAS 브라우저 직접 조작 (사이트 열기·누르기·입력)",
     "admin": "사용자 추가/삭제",
 }
 DEFAULT_PERMS = ["research", "memory", "price"]

@@ -30,6 +30,9 @@ SECTIONS: dict[str, tuple[str, list[str]]] = {
     "gemini": ("✨ 제미니 의견", ["\"이거 제미니한테도 물어보고 비교해줘\""]),
     "openrouter": ("🤖 다른 AI 의견", ["\"딥시크한테도 물어봐\"", "\"다른 AI 의견도 들어봐\"",
                                     "\"이거 AI들한테 따로 물어서 비교해줘\" (무료 모델 3곳, 나란히 비교)"]),
+    "browser": ("🧭 브라우저 대신 조작", ["\"코레일에서 토요일 부산 가는 KTX 남은 자리 봐줘\"",
+                                    "\"이 사이트에서 검색창에 ○○ 넣고 결과 알려줘\"",
+                                    "(결제·예약 확정·글 올리기는 꼭 먼저 물어봐요)"]),
     "naver_login": ("📚 네이버 로그인으로 읽기", ["\"이 네이버 웹소설 회차 읽어줘 https://...\""]),
     "comments": ("💬 블로그 댓글 (승인 후 한 건씩)", ["\"이 글에 댓글 초안 써줘\" → 확인 후 \"좋아, 달아줘\""]),
     "admin": ("👑 가족 관리 (주인)", [
@@ -49,7 +52,7 @@ def build(user, topic: str = "") -> str:
         t = topic.strip()
         words = {"research": "검색 후기 리서치 유튜브 블로그", "memory": "기억 메모", "price": "가격 최저가 추적 알림 쇼핑 카톡",
                  "nas_files": "파일 NAS", "nas_status": "상태 NAS", "photos": "사진", "location": "위치 여행 경로",
-                 "gemini": "제미니", "openrouter": "AI 딥시크 비교", "naver_login": "웹소설 네이버", "comments": "댓글",
+                 "gemini": "제미니", "openrouter": "AI 딥시크 비교", "browser": "브라우저 조작 사이트 예약 클릭", "naver_login": "웹소설 네이버", "comments": "댓글",
                  "admin": "가족 초대 계정 관리 비밀번호"}
         hit = [p for p in perms if t in p or t in SECTIONS[p][0] or any(w in t or t in w for w in words.get(p, "").split())]
         if hit:
