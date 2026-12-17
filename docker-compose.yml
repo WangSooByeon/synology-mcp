@@ -21,6 +21,8 @@ services:
       - /volume1/photo:/nas/photo:ro
       # 사진 정리용 (읽기/쓰기). 정리는 항상 미리보기 → 승인 → 실행이고, 지우는 기능은 없어요.
       - /volume1/photo:/photos
+      # 인터넷 파일 내려받기(nas_download)용 공유 폴더 (읽기/쓰기). 예: /pub/우분투 에 ISO 저장
+      - /volume1/pub:/nas/pub
       # - /volume1/video:/nas/video:ro
       # - /volume1/music:/nas/music:ro
 

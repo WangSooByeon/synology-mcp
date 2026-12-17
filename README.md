@@ -21,7 +21,7 @@ Claude나 Gemini가 **네이버 블로그·쇼핑·웹을 직접 검색하고 �
 | | `youtube_transcript` | 영상 자막을 타임스탬프와 함께 가져와 요약할 수 있게 해 줌 |
 | 메모리 | `memory_save` / `memory_search` / `memory_delete` | 취향·결론·메모를 NAS에 저장하고 다음 검색 때 참고. 검색 기록은 자동 저장. Claude·Gemini가 같은 기억을 공유 |
 | 최저가 추적 | `shop_search` / `product_price` / `price_watch_add` / `price_watch_list` / `price_history` / `price_watch_remove` | 상품 등록 → NAS가 몇 시간마다 최저가 확인(네이버 쇼핑 → 막히면 다나와) → 내려가면 폰으로 알림. 상품 페이지 주소(다나와·11번가·G마켓·스마트스토어 등)를 주면 그 가격을 직접 추적 |
-| NAS 파일 | `nas_find_files` / `nas_list_folder` / `nas_read_file` / `nas_save_note` | 연결한 공유 폴더에서 파일 찾기·읽기, 리서치 결과를 NAS에 저장 |
+| NAS 파일 | `nas_find_files` / `nas_list_folder` / `nas_read_file` / `nas_save_note` / `nas_download` | 연결한 공유 폴더에서 파일 찾기·읽기, 리서치 결과를 NAS에 저장, 인터넷 파일(ISO 등)을 NAS로 내려받기 |
 | NAS 상태 | `nas_status` | CPU·메모리, 볼륨 용량, 디스크 온도·SMART |
 | 사진 정리 | `photo_organize_plan` / `photo_find_duplicates` / `photo_apply` / `photo_undo` | 촬영일별 폴더 정리, 날짜형 이름 바꾸기, 똑같은 사진 찾기. **항상 계획을 먼저 보여주고 승인 후 실행**, 되돌리기 가능, 삭제 없음 |
 | 위치 기록 | `location_devices` / `location_now` / `location_timeline` / `location_export` | Traccar에 쌓인 휴대폰 위치로 날짜별 머문 곳(식당·카페 이름까지)·이동 거리 정리, 여행 일지, GPX·지도 파일을 NAS(원드라이브 동기화 폴더)에 저장 |
@@ -165,6 +165,11 @@ Claude에게 **"엄마 초대 링크 만들어줘"** → 나온 링크(`https://
 ### 5-2. NAS 파일 찾기 / 저장
 `docker-compose.yml`의 `volumes`에 찾고 싶은 공유 폴더를 `:ro`(읽기 전용)로 연결합니다. 기본값은 `homes`, `photo`입니다. 없는 폴더 줄은 지우세요 (없는 폴더가 있으면 시작이 안 돼요).
 리서치 결과는 `docker/naver-mcp/saved` 폴더에 저장됩니다.
+
+**인터넷 파일 내려받기** (`nas_download`): "우분투 ISO를 pub/우분투 폴더에 받아줘"처럼 말하면 ISO·설치 프로그램 같은 큰 파일을 NAS가 직접 받아요.
+- 저장할 공유 폴더를 `:ro` **없이** 연결해야 해요. 기본값은 `/volume1/pub:/nas/pub` 입니다 (pub 공유 폴더가 없으면 이 줄을 지우거나 바꾸세요).
+- 뒤에서 받으니 진행 상황은 "다운로드 어디까지 됐어?" (`nas_download_status`)로 확인해요. 받는 동안은 `이름.part`로 보여요.
+- sha256을 주면 다 받은 뒤 맞는지 확인하고, 다르면 `.bad`로 남겨요. 집 안 네트워크 주소로는 받지 않아요.
 
 ### 5-3. 사진 정리
 `docker-compose.yml`에서 사진 공유 폴더를 `/photos`로 연결합니다 (기본값 `/volume1/photo`). 동작 방식:
