@@ -18,7 +18,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp_types import ToolAnnotations
 
 from . import extract, naver, websearch
-from . import comments, dsm, gemini, shopping, geocode, memory, nasfiles, photos, pricewatch, traccar, users, youtube
+from . import comments, dsm, gemini, shopping, geocode, memory, nasfiles, obsidian, photos, pricewatch, traccar, users, youtube
 from . import research as rs
 from .config import settings
 from .text import truncate
@@ -701,6 +701,61 @@ async def nas_save_note(filename: str, content: str, subfolder: str = "") -> str
         return f"저장했어요: {nasfiles.save(filename, content, subfolder)}"
 
     return _nas(run)
+
+
+# ---- 옵시디언 보관함 -------------------------------------------------------------
+
+
+@mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
+@needs("nas_files")
+async def obsidian_search(query: str, limit: int = 20) -> str:
+    """옵시디언 보관함(NAS의 MCP/옵시디언) 노트를 내용과 제목으로 찾습니다. 지난 기록을 물으면 먼저 이걸로 찾으세요.
+
+    Args:
+        query: 찾을 단어 (여러 단어면 모두 들어간 노트)
+        limit: 최대 개수
+    """
+    return _nas(lambda: obsidian.fmt_search(obsidian.search(query, max(1, min(limit, 50)))))
+
+
+@mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
+@needs("nas_files")
+async def obsidian_list(folder: str = "", limit: int = 50) -> str:
+    """옵시디언 보관함의 노트 목록 (최근에 바뀐 순).
+
+    Args:
+        folder: 보관함 안의 하위 폴더 (비우면 전체)
+        limit: 최대 개수
+    """
+    return _nas(lambda: obsidian.fmt_list(obsidian.list_notes(folder, max(1, min(limit, 300)))))
+
+
+@mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
+@needs("nas_files")
+async def obsidian_read(note: str, max_chars: int = 20000) -> str:
+    """옵시디언 노트 하나를 읽습니다.
+
+    Args:
+        note: 노트 이름 (예: "진행 기록" 또는 "[[진행 기록]]")
+        max_chars: 최대 글자 수
+    """
+    return _nas(obsidian.read, note, max(500, min(max_chars, 100000)))
+
+
+@mcp.tool()
+@needs("nas_files")
+async def obsidian_write(note: str, content: str, mode: str = "append", folder: str = "") -> str:
+    """옵시디언 보관함에 노트를 씁니다. 사용자가 "옵시디언에 정리해줘/기록해줘"라고 하면 쓰세요.
+    비밀번호·API 키·토큰은 절대 쓰지 마세요 (구글 드라이브와 피클로도 동기화돼요).
+    오늘 한 일은 "진행 기록" 노트에 append 로 "## YYYY-MM-DD" 아래 덧붙이세요. 다른 노트는 [[노트 이름]]으로 링크하세요.
+
+    Args:
+        note: 노트 이름 (예: "진행 기록", "쇼핑/로봇청소기 비교")
+        content: 마크다운 내용
+        mode: append(끝에 덧붙이기, 기본) / new(새 노트) / replace(통째로 바꾸기, 이전 내용은 .trash에 보관)
+        folder: 새 노트를 만들 하위 폴더 (선택)
+    """
+    return _nas(obsidian.write, note, content, mode, folder)
 
 
 # ---- NAS 상태 -----------------------------------------------------------------
