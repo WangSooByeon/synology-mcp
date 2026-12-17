@@ -39,22 +39,26 @@ class BrowserPool:
                 )
             return self._browser
 
+    async def new_context(self, mobile: bool = False, **extra):
+        """오래 쓰는 브라우저 조작 세션용 컨텍스트 (탭 수 제한 밖, 호출한 쪽에서 닫아야 함)."""
+        browser = await self._ensure()
+        return await browser.new_context(**self._opts(mobile), **extra)
+
+    @staticmethod
+    def _opts(mobile: bool) -> dict:
+        opts: dict = dict(locale="ko-KR", timezone_id="Asia/Seoul")
+        if mobile:
+            opts.update(user_agent=MOBILE_UA, viewport={"width": 412, "height": 900}, is_mobile=True, has_touch=True)
+        else:
+            opts.update(user_agent=settings.user_agent, viewport={"width": 1280, "height": 900})
+        return opts
+
     @asynccontextmanager
     async def page(self, cookies: list[dict] | None = None, mobile: bool = False, block_assets: bool = True):
         """새 브라우저 컨텍스트의 탭 하나를 빌려준다 (끝나면 자동으로 닫음)."""
         browser = await self._ensure()
         async with self._sem:
-            opts: dict = dict(locale="ko-KR", timezone_id="Asia/Seoul")
-            if mobile:
-                opts.update(
-                    user_agent=MOBILE_UA,
-                    viewport={"width": 412, "height": 900},
-                    is_mobile=True,
-                    has_touch=True,
-                )
-            else:
-                opts.update(user_agent=settings.user_agent, viewport={"width": 1280, "height": 900})
-            ctx = await browser.new_context(**opts)
+            ctx = await browser.new_context(**self._opts(mobile))
             try:
                 if cookies:
                     await ctx.add_cookies(cookies)
