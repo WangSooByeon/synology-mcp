@@ -1505,6 +1505,58 @@ async def send_me_message(title: str, body: str, url: str = "") -> str:
     return f"✅ 보냈어요: {kakao_note}, Claude 알림함 ✅ (텔레그램·ntfy는 설정돼 있으면 함께)"
 
 
+# ---- 정기 브리핑 (NAS가 Gemini/OpenRouter로 직접) -------------------------------------
+
+
+@mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
+@needs("admin")
+async def briefing_status() -> str:
+    """NAS가 직접 만들어 카톡으로 보내는 정기 브리핑(아침 브리핑·증시·장마감·항공권 알림)의 시각, 켜짐 여부,
+    마지막 결과를 보여 줍니다. Claude 사용량 없이 NAS가 Gemini(안 되면 OpenRouter)로 씁니다."""
+    from . import briefings
+
+    rows = briefings.status()
+    out = ["정기 브리핑 (한국 시간)"]
+    for r in rows:
+        when = ", ".join(r["times"]) + (" 평일" if r["weekdays"] else " 매일") + (f" ~{r['until']}" if r["until"] else "")
+        out.append(f"{'🟢' if r['enabled'] else '⚪'} {r['kind']}: {when}"
+                   + (f"\n   마지막 {r['last_run']} → {r['last_result']}" if r["last_run"] else ""))
+    return "\n".join(out)
+
+
+@mcp.tool()
+@needs("admin")
+async def briefing_run(kind: str, send: bool = True) -> str:
+    """정기 브리핑 하나를 지금 바로 만들어 봅니다 (시험용). 결과는 카톡·알림함으로 가고 NAS 브리핑 폴더에 저장돼요.
+
+    Args:
+        kind: 아침브리핑 / 증시브리핑 / 장마감 / 항공권
+        send: False면 보내지 않고 NAS에만 저장 (항공권은 확인만)
+    """
+    from . import briefings
+
+    if kind not in briefings.JOBS:
+        return f"❌ 종류는 {', '.join(briefings.JOBS)} 중 하나예요."
+    return f"{kind}: " + await briefings.run(kind, send=send)
+
+
+@mcp.tool()
+@needs("admin")
+async def briefing_toggle(kind: str, enabled: bool) -> str:
+    """정기 브리핑을 켜거나 끕니다.
+
+    Args:
+        kind: 아침브리핑 / 증시브리핑 / 장마감 / 항공권
+        enabled: True 켜기, False 끄기
+    """
+    from . import briefings
+
+    if kind not in briefings.JOBS:
+        return f"❌ 종류는 {', '.join(briefings.JOBS)} 중 하나예요."
+    briefings.set_enabled(kind, enabled)
+    return f"{kind}: {'켰어요 🟢' if enabled else '껐어요 ⚪'}"
+
+
 @mcp.tool()
 async def kakao_alert_disconnect() -> str:
     """내 카톡 알림 연결을 끊습니다. 알림은 Claude 알림함에는 계속 쌓여요."""
@@ -1689,12 +1741,16 @@ def build_app():
 
     @asynccontextmanager
     async def lifespan(a):
+        from . import briefings
+
         task = asyncio.create_task(pricewatch.loop())
+        btask = asyncio.create_task(briefings.loop())
         try:
             async with orig(a) as state:
                 yield state
         finally:
             task.cancel()
+            btask.cancel()
             from . import webcontrol
 
             await webcontrol.close_all()
