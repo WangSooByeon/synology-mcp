@@ -22,11 +22,11 @@ COPY app ./app
 RUN useradd --uid 1000 --create-home appuser \
  && mkdir -p /data /nas \
  && chown -R appuser:appuser /data /nas /srv /ms-playwright
-USER appuser
+# 루트로 시작해 /data 소유권만 정리한 뒤 entrypoint가 appuser로 강하합니다.
 VOLUME ["/data"]
 
 EXPOSE 8000
 HEALTHCHECK --interval=60s --timeout=5s --start-period=20s \
   CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health').status==200 else 1)"
 
-CMD ["python", "-m", "app.server"]
+CMD ["python", "-m", "app.entrypoint"]

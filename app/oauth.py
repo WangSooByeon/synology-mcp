@@ -413,7 +413,11 @@ async def login_post(request: Request) -> Response:
         return HTMLResponse(GONE, status_code=400)
     if provider.too_many(ip, username):
         return _page(rid, "로그인 실패가 너무 많아요. 잠시 뒤에 다시 해 주세요.", username)
-    u = users.login(username, password)
+    try:
+        u = users.login(username, password)
+    except statefile.StateCorruptError:
+        log.exception("로그인 중 상태 파일 읽기 실패")
+        return _page(rid, "서버 데이터 파일을 읽을 수 없어요. 관리자에게 알려 주세요.", username)
     if not u:
         provider.limiter.record_failure(ip, username)
         return _page(rid, "아이디 또는 비밀번호가 맞지 않아요.", username)
