@@ -703,6 +703,37 @@ async def nas_save_note(filename: str, content: str, subfolder: str = "") -> str
     return _nas(run)
 
 
+@mcp.tool()
+@needs("nas_files")
+async def nas_download(url: str, folder: str, filename: str = "", sha256: str = "") -> str:
+    """인터넷 파일(ISO, 설치 프로그램 등)을 NAS 폴더로 바로 내려받습니다. 뒤에서 받으니 바로 끝나요.
+    진행 상황은 nas_download_status 로 확인하세요. 폴더가 없으면 만들고, 같은 이름이 있으면 번호를 붙입니다.
+
+    Args:
+        url: 받을 파일 주소 (https://...)
+        folder: 저장할 NAS 폴더 (예: "/pub/우분투"). 쓰기 가능하게 연결된 공유 폴더 안이어야 해요
+        filename: 저장할 이름 (비우면 주소의 파일 이름)
+        sha256: 알면 넣어 주세요. 다 받은 뒤 맞는지 확인해요
+    """
+    from . import downloads
+
+    try:
+        job = await downloads.start(url, folder, filename, sha256)
+    except nasfiles.NasError as e:
+        return f"❌ {e}"
+    return f"받기 시작했어요: {downloads.fmt(job)}\n진행 상황은 nas_download_status 로 볼 수 있어요."
+
+
+@mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
+@needs("nas_files")
+async def nas_download_status() -> str:
+    """nas_download 로 시작한 다운로드의 진행 상황 (서버를 다시 켜면 목록은 비워져요)."""
+    from . import downloads
+
+    js = downloads.jobs()
+    return "\n".join(downloads.fmt(j) for j in js) if js else "받는 중이거나 받은 파일이 없어요."
+
+
 # ---- 옵시디언 보관함 -------------------------------------------------------------
 
 
