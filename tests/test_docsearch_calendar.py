@@ -24,10 +24,10 @@ def test_index_and_search_with_source(nas):
     (nas / "docs" / "여행계획.md").write_text("# 제주여행계획\n한라산 등반과 쿠션 쇼핑", encoding="utf-8")
     (nas / "docs" / "가계부.csv").write_text("항목,금액\n제주여행 항공권,120000", encoding="cp949")
     (nas / "메모.txt").write_text("아무 관련 없는 메모", encoding="utf-8")
-    (nas / "사진.jpg").write_bytes(b"\xff\xd8")  # 대상 확장자 아님
+    (nas / "사진.jpg").write_bytes(b"\xff\xd8")  # OCR 대상이지만 깨진 이미지라 건너뜀
 
     r = docsearch.index_documents()
-    assert r["indexed"] == 3 and r["deleted"] == 0 and r["skipped"] == 0 and not r["truncated"]
+    assert r["indexed"] == 3 and r["deleted"] == 0 and r["skipped"] == 1 and not r["truncated"]
 
     hits = docsearch.search("제주여행")  # trigram 부분일치
     paths = {h["path"] for h in hits}

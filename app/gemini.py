@@ -270,3 +270,38 @@ async def ask(prompt: str, system: str = "", model: str = "", google_search: boo
             _resolved[want] = name
             _resolved_at[want] = time.time()
     return {"model": name, "text": text, "sources": sources}
+
+
+async def describe_image(image_bytes: bytes, mime_type: str = "image/jpeg", prompt: str = "") -> dict:
+    """사진 한 장을 Gemini 비전으로 설명한다 (사진 의미 검색 색인용).
+
+    쿼터는 호출한 쪽(photo_semantic)이 photo_vision 종류로 센다. 여기서는 세지 않는다.
+    반환: {model, text}
+    """
+    if not configured():
+        raise GeminiError("GEMINI_API_KEY가 설정되지 않았어요.")
+    import base64
+
+    body = {
+        "contents": [{
+            "role": "user",
+            "parts": [
+                {"text": prompt or "이 사진을 한국어로 설명해 주세요."},
+                {"inline_data": {"mime_type": mime_type, "data": base64.b64encode(image_bytes).decode()}},
+            ],
+        }],
+        "generationConfig": {"maxOutputTokens": 512},
+    }
+    async with httpx.AsyncClient(timeout=120) as client:
+        candidates = await pick_models(client, "flash", 3)
+        name, r = "", None
+        for i, cand in enumerate(candidates):
+            resp = await _post(client, cand, body)
+            name, r = cand, resp
+            if _retry_next(resp) and i + 1 < len(candidates):
+                continue
+            break
+        if r is None or r.status_code >= 400:
+            raise _error(r) if r is not None else GeminiError("Gemini 응답이 없어요.")
+        text, _sources = _text(r.json())
+    return {"model": name, "text": text}

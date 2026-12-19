@@ -10,7 +10,7 @@ WORKDIR /srv
 
 COPY requirements.txt .
 RUN apt-get update \
- && apt-get install -y --no-install-recommends libatomic1 fonts-noto-cjk tzdata \
+ && apt-get install -y --no-install-recommends libatomic1 fonts-noto-cjk tzdata tesseract-ocr tesseract-ocr-kor \
  && pip install -r requirements.txt \
  && playwright install --with-deps chromium \
  && rm -rf /var/lib/apt/lists/*

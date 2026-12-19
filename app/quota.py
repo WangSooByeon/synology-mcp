@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 from . import db, users
 from .config import settings
 
-_DEFAULTS = {"gemini": 50, "openrouter": 50, "research": 100}
+_DEFAULTS = {"gemini": 50, "openrouter": 50, "research": 100, "photo_vision": 200}
 
 
 class QuotaError(RuntimeError):
