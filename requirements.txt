@@ -9,6 +9,6 @@ youtube-transcript-api>=1.2,<2
 pillow>=11
 pillow-heif>=0.20
 markdown-it-py>=3.0
-anthropic>=2.20
+anthropic>=2.21.0
 cryptography>=42
 pypdf>=4
