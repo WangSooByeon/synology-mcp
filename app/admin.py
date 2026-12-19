@@ -4,6 +4,9 @@
 - GET  /api/admin/config : 현재 설정(마스킹)
 - POST /api/admin/config : 런타임 설정·API 키 저장 (DATA_DIR/runtime_config.json, 즉시 반영)
 - POST /api/admin/test   : Gemini·OpenRouter·Naver·DataLab·Kakao·DSM·도커·Tavily 연결 테스트
+- GET  /api/admin/users  : 권한 목록(PERMS)·기본 권한·저장된 사용자 목록 (token·password_hash 는 절대 안 보냄)
+- POST /api/admin/users  : 사용자 생성/수정(권한·활성·비밀번호·위치 기기). 'owner' 는 만들거나 바꿀 수 없음
+- DELETE /api/admin/users/{name} (또는 POST /api/admin/users/delete {"name": ...}) : 사용자 삭제. 'owner' 는 삭제 불가
 
 인증: Authorization: Bearer <ADMIN_API_TOKEN>. ADMIN_API_TOKEN 이 비어 있으면 503 으로 꺼진다.
 CORS: ADMIN_CORS_ORIGINS (기본 "*", 쉼표로 허용 Origin 지정 가능).
@@ -21,7 +24,7 @@ from typing import Any
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
-from . import datalab, daum, dsm, gemini, naver, openrouter, runtime_config, tavily
+from . import datalab, daum, dsm, gemini, naver, openrouter, runtime_config, tavily, users
 from .config import settings
 
 log = logging.getLogger(__name__)
@@ -51,7 +54,7 @@ def _cors_headers(origin: str | None) -> dict[str, str]:
         return {}
     return {
         "Access-Control-Allow-Origin": allow,
-        "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+        "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
         "Access-Control-Allow-Headers": "Authorization, Content-Type",
         "Access-Control-Max-Age": "600",
         "Vary": "Origin",
@@ -332,6 +335,220 @@ async def test_endpoint(request: Request) -> Response:
     )
 
 
+# ---- /api/admin/users ----------------------------------------------------------
+#
+# 가족·사용자 계정 관리. 저장은 app/users.py 의 add/update/remove/reactivate 를 그대로 쓰고,
+# 응답에는 token·password_hash·ntfy_url·telegram_chat_id 를 절대 넣지 않는다.
+
+
+def _public_user(u: users.User) -> dict[str, Any]:
+    """대시보드에 돌려줄 안전한 사용자 정보 (비밀 값 제외)."""
+    return {
+        "name": u.name,
+        "perms": list(u.perms),
+        "active": bool(u.active),
+        "created": u.created,
+        "devices": list(u.devices),
+        "has_password": bool(u.password_hash),
+    }
+
+
+def _is_owner_name(name: str) -> bool:
+    return name == users.OWNER or (bool(settings.owner_id) and name == settings.owner_id)
+
+
+def _logout_sessions(name: str) -> None:
+    """OAuth 로그인이 켜져 있으면 그 사람의 세션 토큰을 모두 끊는다."""
+    if not (settings.public_url and settings.owner_password):
+        return
+    try:
+        from .oauth import provider
+
+        provider.logout_user(name)
+    except Exception as e:  # noqa: BLE001
+        log.warning("OAuth 세션 정리 실패(%s): %s", name, e)
+
+
+def _users_payload() -> dict[str, Any]:
+    records = sorted(users.all_records(), key=lambda u: u.created)
+    return {
+        "ok": True,
+        "perms": dict(users.PERMS),
+        "default_perms": list(users.DEFAULT_PERMS),
+        "users": [_public_user(u) for u in records],
+    }
+
+
+def _bad(request: Request, message: str, error: str = "bad_request", status: int = 400) -> Response:
+    return _json({"ok": False, "error": error, "message": message}, status, request)
+
+
+def _parse_user_body(body: Any) -> tuple[dict[str, Any] | None, str | None, str]:
+    """POST /api/admin/users 본문 검사. 문제가 있으면 (None, 오류 메시지, 오류 코드)."""
+    if isinstance(body, dict) and isinstance(body.get("user"), dict):
+        body = body["user"]
+    if not isinstance(body, dict):
+        return None, "JSON 객체({...})가 필요해요.", "bad_request"
+    raw_name = body.get("name")
+    if not isinstance(raw_name, str) or not raw_name.strip():
+        return None, "사용자 이름(name)이 필요해요.", "bad_request"
+    name = raw_name.strip()
+    if _is_owner_name(name):
+        return None, "'owner'(주인) 계정은 여기서 만들거나 바꿀 수 없어요.", "owner_protected"
+
+    out: dict[str, Any] = {"name": name, "password": None, "perms": None, "active": None, "devices": None}
+
+    if "password" in body and body["password"] not in (None, ""):
+        if not isinstance(body["password"], str):
+            return None, "password 는 문자열이어야 해요.", "bad_request"
+        if len(body["password"]) < 8:
+            return None, "비밀번호는 8자 이상이어야 해요.", "bad_request"
+        out["password"] = body["password"]
+
+    if "perms" in body and body["perms"] is not None:
+        raw = body["perms"]
+        if not isinstance(raw, list) or any(not isinstance(p, str) for p in raw):
+            return None, "perms 는 권한 이름 목록이어야 해요.", "bad_request"
+        unknown = [p for p in raw if p not in users.PERMS]
+        if unknown:
+            return None, f"모르는 권한: {', '.join(unknown)} (가능: {', '.join(users.PERMS)})", "bad_request"
+        out["perms"] = list(dict.fromkeys(raw))
+
+    if "active" in body and body["active"] is not None:
+        if not isinstance(body["active"], bool):
+            return None, "active 는 true/false 여야 해요.", "bad_request"
+        out["active"] = body["active"]
+
+    if "devices" in body and body["devices"] is not None:
+        raw = body["devices"]
+        if not isinstance(raw, list) or any(not isinstance(d, str) for d in raw):
+            return None, "devices 는 기기 이름 목록이어야 해요.", "bad_request"
+        out["devices"] = [d.strip() for d in raw if d.strip()]
+
+    return out, None, ""
+
+
+def _find_record(name: str) -> users.User | None:
+    for u in users.all_records():
+        if u.name == name:
+            return u
+    return None
+
+
+async def users_endpoint(request: Request) -> Response:
+    if request.method == "OPTIONS":
+        return _preflight(request)
+    ok, err = _check_auth(request)
+    if not ok:
+        return err  # type: ignore[return-value]
+    if request.method == "GET":
+        return _json(_users_payload(), 200, request)
+
+    # POST: 새 사용자 생성 또는 기존 사용자 수정
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        return _bad(request, "JSON 본문이 필요해요.")
+    fields, problem, error_code = _parse_user_body(body)
+    if fields is None:
+        return _bad(request, problem or "입력이 올바르지 않아요.", error=error_code or "bad_request")
+
+    name: str = fields["name"]
+    password: str | None = fields["password"]
+    perms: list[str] | None = fields["perms"]
+    active: bool | None = fields["active"]
+    devices: list[str] | None = fields["devices"]
+
+    existing = _find_record(name)
+    generated: str | None = None
+    action = "updated"
+    try:
+        if existing is None:
+            # 새 사용자: 비밀번호를 안 보내면 users.add 가 만들어 주고, 그때만 한 번 돌려준다.
+            u, pw = users.add(name, perms, password=password or "")
+            if not password:
+                generated = pw
+            if perms is not None and perms != u.perms:
+                u = users.update(name, perms=perms)
+            if devices is not None:
+                u = users.update(name, devices=devices)
+            action = "created"
+            if active is False:
+                users.remove(name)
+                u = _find_record(name) or u
+        elif not existing.active:
+            # 삭제됐던 사용자: active=false 로 다시 보내면 그대로 두고, 아니면 다시 켠다 (기존 비밀번호 유지).
+            if active is False:
+                u = existing
+                action = "unchanged"
+            else:
+                u = users.reactivate(name)
+                if perms is not None or devices is not None or password is not None:
+                    u = users.update(name, perms=perms, devices=devices, new_password=password)
+                if password is not None:
+                    _logout_sessions(name)
+                action = "reactivated"
+        else:
+            u = users.update(name, perms=perms, devices=devices, new_password=password)
+            if password is not None:
+                _logout_sessions(name)
+            if active is False:
+                users.remove(name)
+                _logout_sessions(name)
+                u = _find_record(name) or u
+                action = "deactivated"
+            else:
+                action = "updated"
+    except ValueError as e:
+        return _bad(request, str(e))
+    except OSError as e:
+        return _bad(request, f"사용자 정보를 저장하지 못했어요: {e}", error="storage_error", status=500)
+
+    resp: dict[str, Any] = {"ok": True, "action": action, "user": _public_user(u)}
+    if generated:
+        resp["generated_password"] = generated  # 비밀번호를 안 보냈을 때만, 이 응답 한 번만
+    return _json(resp, 200, request)
+
+
+def _delete_user(name: str, request: Request) -> Response:
+    name = (name or "").strip()
+    if not name:
+        return _bad(request, "사용자 이름이 필요해요.")
+    if _is_owner_name(name):
+        return _bad(request, "'owner'(주인) 계정은 삭제할 수 없어요.", error="owner_protected")
+    if not users.remove(name):
+        return _bad(request, "그 사용자가 없거나 이미 삭제됐어요.", error="not_found", status=404)
+    _logout_sessions(name)
+    return _json({"ok": True, "deleted": name, "user": _public_user(_find_record(name) or users.User(name=name, token="", active=False))}, 200, request)
+
+
+async def user_delete_endpoint(request: Request) -> Response:
+    """DELETE /api/admin/users/{name}"""
+    if request.method == "OPTIONS":
+        return _preflight(request)
+    ok, err = _check_auth(request)
+    if not ok:
+        return err  # type: ignore[return-value]
+    return _delete_user(request.path_params.get("name", ""), request)
+
+
+async def user_delete_post_endpoint(request: Request) -> Response:
+    """POST /api/admin/users/delete {"name": "..."} — DELETE 메서드를 못 쓰는 화면용."""
+    if request.method == "OPTIONS":
+        return _preflight(request)
+    ok, err = _check_auth(request)
+    if not ok:
+        return err  # type: ignore[return-value]
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        return _bad(request, "JSON 본문이 필요해요.")
+    name = body.get("name") if isinstance(body, dict) else None
+    if not isinstance(name, str) or not name.strip():
+        return _bad(request, "사용자 이름(name)이 필요해요.")
+    return _delete_user(name, request)
+
+
 # ---- 라우트 등록 ---------------------------------------------------------------
 
 
@@ -339,3 +556,7 @@ def register(mcp) -> None:
     mcp.custom_route("/api/admin/status", methods=["GET", "OPTIONS"])(status_endpoint)
     mcp.custom_route("/api/admin/config", methods=["GET", "POST", "OPTIONS"])(config_endpoint)
     mcp.custom_route("/api/admin/test", methods=["POST", "OPTIONS"])(test_endpoint)
+    mcp.custom_route("/api/admin/users", methods=["GET", "POST", "OPTIONS"])(users_endpoint)
+    # '/api/admin/users/delete' 는 '/{name}' 보다 먼저 등록해야 POST 가 가려지지 않는다.
+    mcp.custom_route("/api/admin/users/delete", methods=["POST", "OPTIONS"])(user_delete_post_endpoint)
+    mcp.custom_route("/api/admin/users/{name}", methods=["DELETE", "OPTIONS"])(user_delete_endpoint)

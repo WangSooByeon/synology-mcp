@@ -340,6 +340,9 @@ ADMIN_API_TOKEN: "아무도 모를 긴 문자열"
 | `GET /api/admin/config` | 현재 설정 목록(비밀 값 마스킹) |
 | `POST /api/admin/config` | `{"gemini_api_key": "...", "openrouter_api_key": "..."}` 처럼 보내면 `DATA_DIR/runtime_config.json`에 저장하고 **즉시** settings에 반영. 빈 문자열/`null`은 해제(환경변수 값으로 되돌림). 키가 새로 생기면 조건부 도구도 바로 켜짐 |
 | `POST /api/admin/test` | `{"services": ["gemini", "openrouter", "naver_search", "naver_datalab", "kakao", "dsm", "docker", "tavily"]}` (생략 시 전체) 연결 테스트 결과 `{service, configured, ok, skipped, message, ms}` |
+| `GET /api/admin/users` | 가족 계정 목록: 쓸 수 있는 권한(`perms`: 권한→설명), 기본 권한(`default_perms`), 저장된 사용자(`name`, `perms`, `active`, `created`, `devices`, `has_password`). `token`·`password_hash` 원문은 절대 내보내지 않음 |
+| `POST /api/admin/users` | `{"name": "엄마", "password": "8자 이상(선택)", "perms": ["research", "memory"], "active": true, "devices": ["엄마 폰"]}` — 없는 이름이면 새로 만들고(비밀번호를 안 보내면 자동 생성해 `generated_password`로 이 응답에만 돌려줌), 있으면 보낸 항목만 수정. `active: false`는 삭제(로그인·토큰 차단), 다시 `active: true`로 켜면 기존 비밀번호 유지. `owner`(주인)는 만들거나 바꿀 수 없음(400) |
+| `DELETE /api/admin/users/{name}` | 사용자 삭제(비활성화 + 접속 토큰 폐기). `POST /api/admin/users/delete`에 `{"name": "엄마"}`로도 가능. `owner` 삭제는 400 |
 
 - 바꿀 수 있는 설정: `gemini_api_key` `gemini_model` `openrouter_api_key` `openrouter_model` `naver_client_id` `naver_client_secret` `naver_hub_id` `naver_hub_secret` `kakao_rest_key` `kakao_client_secret` `tavily_api_key` `dsm_url` `dsm_user` `dsm_password` `dsm_verify_ssl` `traccar_*`.
 - 저장 파일(`runtime_config.json`)은 컨테이너의 `/data`에 있으니 재시작해도 유지돼요. 응답에는 비밀 값이 절대 평문으로 나가지 않고 `••••` + 마지막 4자리만 나가요.
