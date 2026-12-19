@@ -35,7 +35,7 @@ Claude나 Gemini가 **네이버 블로그·쇼핑·웹을 직접 검색하고 �
 | 노트 | `obsidian_search` / `obsidian_list` / `obsidian_read` / `obsidian_write` | 옵시디언 보관함 노트 검색·목록·읽기·쓰기 |
 | 브리핑 | `briefing_status` / `briefing_run` / `briefing_toggle` | 정기 브리핑 상태 확인·즉시 실행·켜고 끄기 (주인) |
 | 카톡 | `kakao_chat_link` / `kakao_chat_history` / `send_me_message` | 카톡 챗봇 연결·대화 기록·나에게 메시지 보내기 |
-| 기타 | `nas_download_status` / `naver_api_check` | 다운로드 진행 상태, 네이버 API 키 연결 확인 |
+| 기타 | `nas_download_status` / `nas_download_cancel` / `naver_api_check` | 다운로드 진행 상태, 네이버 API 키 연결 확인 |
 
 협찬 판별은 "소정의 원고료", "제품을 제공받아", "쿠팡 파트너스", "체험단" 같은 표기를 찾아서 합니다. "내돈내산" 표기는 반대로 표시해 줍니다.
 

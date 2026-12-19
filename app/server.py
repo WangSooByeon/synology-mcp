@@ -780,6 +780,19 @@ async def nas_download_status() -> str:
     return "\n".join(downloads.fmt(j) for j in js) if js else "받는 중이거나 받은 파일이 없어요."
 
 
+@mcp.tool()
+@needs("nas_files")
+async def nas_download_cancel(job_id: int) -> str:
+    """진행 중인 다운로드를 취소합니다.
+
+    Args:
+        job_id: nas_download_status 에 보이는 #번호
+    """
+    from . import downloads
+
+    return "취소했어요." if await downloads.cancel(job_id) else "그 번호의 진행 중인 다운로드가 없어요."
+
+
 # ---- 옵시디언 보관함 -------------------------------------------------------------
 
 
