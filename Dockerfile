@@ -17,9 +17,12 @@ RUN apt-get update \
 
 COPY app ./app
 
-# 시놀로지 공유 폴더 권한 문제를 피하려고 root로 실행합니다.
-# NAS 공유 폴더는 docker-compose.yml 에서 읽기 전용(:ro)으로 연결하세요.
-RUN mkdir -p /data /nas
+# 비root 사용자로 실행합니다. NAS 공유 폴더에 쓰기가 안 되면 compose에서
+# user: "0:0" 으로 되돌리거나 폴더 권한을 이 사용자(uid 1000)에게 주세요.
+RUN useradd --uid 1000 --create-home appuser \
+ && mkdir -p /data /nas \
+ && chown -R appuser:appuser /data /nas /srv /ms-playwright
+USER appuser
 VOLUME ["/data"]
 
 EXPOSE 8000

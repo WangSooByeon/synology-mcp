@@ -4,13 +4,14 @@
 - 항상 '계획(미리보기)'을 먼저 만들고, 사용자가 승인한 계획 번호로만 실행한다.
 - 파일을 지우지 않는다. 중복은 '_중복확인' 폴더로 옮길 뿐이고, 삭제는 사용자가 File Station에서 직접 한다.
 - 실행할 때마다 되돌리기 기록을 남겨 photo_undo 로 원래 자리로 되돌릴 수 있다.
+- 계획 ID는 추측하기 어렵게 길게 만들고, 실행/되돌리기는 계획을 만든 사람 본인이나
+  주인만 할 수 있다 (생성자가 기록되지 않은 옛 계획은 주인만).
 """
 
 from __future__ import annotations
 
 import datetime as dt
 import hashlib
-import json
 import os
 import re
 import secrets
@@ -19,6 +20,7 @@ import time
 from collections import defaultdict
 from pathlib import Path
 
+from . import statefile, users
 from .config import settings
 
 PHOTO_EXT = {".jpg", ".jpeg", ".png", ".heic", ".heif", ".gif", ".webp", ".dng", ".cr2", ".cr3", ".nef", ".arw", ".raf", ".orf", ".rw2"}
@@ -150,6 +152,7 @@ def plan_organize(
     folder_format: str = "{year}/{year}-{month}",
     rename: bool = False,
     recursive: bool = True,
+    creator: str | None = None,
 ) -> dict:
     """날짜별 폴더로 옮기는(필요하면 이름도 바꾸는) 계획을 만든다. 파일은 건드리지 않는다."""
     if "{" not in folder_format and not rename:
@@ -168,7 +171,8 @@ def plan_organize(
             continue
         dest = _unique(dest, taken)
         moves.append({"src": rel(p), "dst": rel(dest), "date_source": src})
-    return _store("organize", moves, {"scanned": len(files), "date_sources": dict(sources), "folder": folder or "/"})
+    return _store("organize", moves, {"scanned": len(files), "date_sources": dict(sources), "folder": folder or "/"},
+                  creator=creator)
 
 
 def _hash(p: Path) -> str:
@@ -179,7 +183,7 @@ def _hash(p: Path) -> str:
     return h.hexdigest()
 
 
-def plan_duplicates(folder: str = "") -> dict:
+def plan_duplicates(folder: str = "", creator: str | None = None) -> dict:
     """내용이 완전히 같은 파일을 찾아, 하나만 남기고 나머지를 _중복확인 폴더로 옮기는 계획을 만든다."""
     files = scan(folder, True)
     by_size: dict[int, list[Path]] = defaultdict(list)
@@ -209,23 +213,52 @@ def plan_duplicates(folder: str = "") -> dict:
             dest = _unique((base / DUP_DIR / p.relative_to(base)).resolve(), taken)
             moves.append({"src": rel(p), "dst": rel(dest), "keep": rel(keep)})
             wasted += p.stat().st_size
-    return _store("duplicates", moves, {"scanned": len(files), "groups": len(groups), "wasted_bytes": wasted, "folder": folder or "/"})
+    return _store("duplicates", moves, {"scanned": len(files), "groups": len(groups), "wasted_bytes": wasted, "folder": folder or "/"},
+                  creator=creator)
 
 
-def _store(kind: str, moves: list[dict], info: dict) -> dict:
-    pid = time.strftime("%m%d") + "-" + secrets.token_hex(2)
-    plan = {"id": pid, "kind": kind, "created": time.time(), "moves": moves, "info": info, "applied": False}
-    (_plans_dir() / f"{pid}.json").write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
+def _actor(actor: str | None) -> str:
+    """지금 요청한 사람 이름. 명시하면 그 값, 아니면 현재 사용자(인증 없으면 주인)."""
+    if actor:
+        return actor
+    try:
+        return users.me().name
+    except PermissionError as e:
+        raise PhotoError(str(e)) from e
+
+
+def _store(kind: str, moves: list[dict], info: dict, creator: str | None = None) -> dict:
+    pid = time.strftime("%m%d") + "-" + secrets.token_hex(8)  # 추측 방지: 64비트 무작위
+    plan = {"id": pid, "kind": kind, "created": time.time(), "creator": _actor(creator),
+            "moves": moves, "info": info, "applied": False}
+    _save_plan(plan)
     return plan
 
 
+def _save_plan(plan: dict) -> None:
+    statefile.save_json(_plans_dir() / f"{plan['id']}.json", plan, secret=True, indent=None)
+
+
 def load_plan(pid: str) -> dict:
-    if not re.fullmatch(r"[0-9a-f-]{6,20}", pid or ""):
+    # 새 형식 MMDD-<16 hex>, 옛 형식 MMDD-<4 hex> 모두 허용
+    if not re.fullmatch(r"[0-9]{4}-[0-9a-f]{4,16}", pid or ""):
         raise PhotoError("계획 번호 형식이 이상해요.")
     f = _plans_dir() / f"{pid}.json"
     if not f.exists():
         raise PhotoError("그 계획 번호가 없어요.")
-    return json.loads(f.read_text(encoding="utf-8"))
+    try:
+        return statefile.load_json(f, dict, expect=dict, secret=True)
+    except statefile.StateCorruptError as e:
+        raise PhotoError(str(e)) from e
+
+
+def _require_owner_or_creator(plan: dict, actor: str | None) -> str:
+    """계획 실행/되돌리기는 만든 사람 본인이나 주인만. 생성자 없는 옛 계획은 주인만."""
+    who = _actor(actor)
+    creator = plan.get("creator") if isinstance(plan.get("creator"), str) else ""
+    if who != users.OWNER and who != creator:
+        raise PhotoError("이 계획은 만든 사람이나 주인만 실행/되돌리기 할 수 있어요.")
+    return who
 
 
 # ---- 실행 / 되돌리기 ------------------------------------------------------------
@@ -244,9 +277,10 @@ def _move(src: Path, dst: Path) -> None:
             shutil.move(str(ea_src), str(ea_dst))
 
 
-def apply(pid: str) -> dict:
+def apply(pid: str, actor: str | None = None) -> dict:
     plan = load_plan(pid)
-    if plan["applied"]:
+    who = _require_owner_or_creator(plan, actor)
+    if plan.get("applied"):
         raise PhotoError("이미 실행한 계획이에요.")
     if time.time() - plan["created"] > 24 * 3600:
         raise PhotoError("만든 지 하루가 지난 계획이에요. 다시 계획을 만들어 주세요.")
@@ -261,14 +295,15 @@ def apply(pid: str) -> dict:
             done.append(m)
         except Exception as e:  # noqa: BLE001
             skipped.append({**m, "reason": str(e)})
-    plan.update(applied=True, applied_at=time.time(), done=done, skipped=skipped)
-    (_plans_dir() / f"{pid}.json").write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
+    plan.update(applied=True, applied_at=time.time(), applied_by=who, done=done, skipped=skipped)
+    _save_plan(plan)
     _cleanup_empty({safe(m["src"]).parent for m in done})
     return {"id": pid, "moved": len(done), "skipped": skipped}
 
 
-def undo(pid: str) -> dict:
+def undo(pid: str, actor: str | None = None) -> dict:
     plan = load_plan(pid)
+    who = _require_owner_or_creator(plan, actor)
     if not plan.get("applied"):
         raise PhotoError("아직 실행하지 않은 계획이에요.")
     if plan.get("undone"):
@@ -282,7 +317,8 @@ def undo(pid: str) -> dict:
         except Exception as e:  # noqa: BLE001
             failed.append({**m, "reason": str(e)})
     plan["undone"] = True
-    (_plans_dir() / f"{pid}.json").write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
+    plan["undone_by"] = who
+    _save_plan(plan)
     _cleanup_empty({safe(m["dst"]).parent for m in plan.get("done", [])})
     return {"id": pid, "restored": back, "failed": failed}
 

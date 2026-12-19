@@ -1,0 +1,13 @@
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+# 점진 적용: 치명적 오류(F)와 기본 스타일(E4/E7/E9)부터. 넓은 except(BLE) 등은 기존 코드 정리 후 확대.
+select = ["E4", "E7", "E9", "F"]
+
+[tool.coverage.run]
+source = ["app"]
+
+[tool.coverage.report]
+show_missing = false

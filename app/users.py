@@ -1,8 +1,10 @@
 """여러 사람이 같이 쓰기: 사람마다 아이디/비밀번호와 권한을 따로 둔다.
 
 - 주인: .env 의 OWNER_ID / OWNER_PASSWORD 로 로그인 (또는 MCP_AUTH_TOKEN 비밀 주소). 모든 권한.
-- 다른 사용자: /data/users.json 에 저장 (비밀번호는 scrypt 해시). 주인이 user_add 도구나
-  `docker exec naver-mcp python -m app.users add 아이디` 로 추가/삭제.
+- 다른 사용자: /data/users.json 에 저장 (비밀번호는 scrypt 해시, 접속 토큰은 SHA-256 해시만).
+  주인이 user_add 도구나 `docker exec naver-mcp python -m app.users add 아이디` 로 추가/삭제.
+- 접속 토큰 평문은 발급한 그 순간 반환되는 User.token(transient)에만 있고 파일에는 남지 않는다.
+  파일에서 읽은 사용자의 token 은 항상 빈 문자열이다.
 """
 
 from __future__ import annotations
@@ -10,17 +12,20 @@ from __future__ import annotations
 import contextvars
 import hashlib
 import hmac
+import logging
 import os
 import sys
-import json
 import re
 import secrets
 import threading
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import statefile
 from .config import settings
+
+log = logging.getLogger(__name__)
 
 OWNER = "owner"
 
@@ -48,7 +53,9 @@ DEFAULT_PERMS = ["research", "memory", "price"]
 @dataclass
 class User:
     name: str
-    token: str
+    # transient: 발급 직후(또는 주인)에만 평문이 들어간다. 파일에는 token_hash 만 저장.
+    token: str = field(default="", repr=False, compare=False)
+    token_hash: str = ""
     perms: list[str] = field(default_factory=lambda: list(DEFAULT_PERMS))
     password_hash: str = ""
     ntfy_url: str = ""
@@ -63,7 +70,7 @@ class User:
         return perm == "notes" and "nas_files" in self.perms  # NAS 파일 권한이면 노트도
 
 
-_lock = threading.Lock()
+_lock = threading.RLock()  # _load 의 마이그레이션 저장이 잠금 안에서 다시 들어올 수 있게
 current: contextvars.ContextVar[User | None] = contextvars.ContextVar("current_user", default=None)
 
 
@@ -115,19 +122,82 @@ def _file() -> Path:
     return p / "users.json"
 
 
+# 파일에 저장하는 필드 화이트리스트 (token 평문은 절대 포함하지 않음)
+_FIELDS = ("name", "token_hash", "perms", "password_hash", "ntfy_url", "telegram_chat_id",
+           "devices", "created", "active")
+
+
+def _record(u: User) -> dict:
+    return {k: getattr(u, k) for k in _FIELDS}
+
+
+def _str_list(value: object) -> list[str]:
+    return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
+
+
+def _from_record(raw: object) -> tuple[User, bool] | None:
+    """저장 레코드 → User. 모르는 필드는 버리고, 옛 평문 token 은 해시로 바꾼다.
+
+    반환 (User, 마이그레이션 필요 여부). 이름이 없는 레코드는 None.
+    """
+    if not isinstance(raw, dict) or not isinstance(raw.get("name"), str) or not raw["name"]:
+        return None
+    migrate = "token" in raw  # 평문 필드가 남아 있으면 파일을 다시 써서 지운다
+    token_hash = raw.get("token_hash") if isinstance(raw.get("token_hash"), str) else ""
+    if not token_hash and isinstance(raw.get("token"), str) and raw["token"]:
+        token_hash = statefile.token_hash(raw["token"])
+    created = raw.get("created")
+    u = User(
+        name=raw["name"],
+        token_hash=token_hash,
+        perms=_str_list(raw.get("perms")) if "perms" in raw else list(DEFAULT_PERMS),
+        password_hash=raw.get("password_hash") if isinstance(raw.get("password_hash"), str) else "",
+        ntfy_url=raw.get("ntfy_url") if isinstance(raw.get("ntfy_url"), str) else "",
+        telegram_chat_id=raw.get("telegram_chat_id") if isinstance(raw.get("telegram_chat_id"), str) else "",
+        devices=_str_list(raw.get("devices")),
+        created=float(created) if isinstance(created, (int, float)) else time.time(),
+        # active 가 bool 이 아니면 닫힌 쪽(비활성)으로 — 타입 이상으로 계정이 열리면 안 됨
+        active=raw.get("active") if isinstance(raw.get("active"), bool) else "active" not in raw,
+    )
+    return u, migrate
+
+
 def _load() -> dict[str, User]:
-    try:
-        raw = json.loads(_file().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return {u["name"]: User(**u) for u in raw}
+    """사용자 목록 읽기. 파일 손상 시 StateCorruptError (덮어쓰기 방지).
+
+    옛 평문 token 이 있으면 해시로 마이그레이션해 파일을 다시 저장한다.
+    이때 .bak 에는 평문이 남지 않게 백업을 만들지 않고 기존 .bak 도 지운다.
+    """
+    raw = statefile.load_json(_file(), list, expect=list, secret=True)
+    users: dict[str, User] = {}
+    migrate = False
+    for item in raw:
+        got = _from_record(item)
+        if got is None:
+            log.warning("users.json 의 잘못된 레코드를 건너뜀: %r", item)
+            continue
+        u, need = got
+        users[u.name] = u
+        migrate = migrate or need
+    if migrate:
+        with _lock:
+            _save(users, backup=False)
+            try:
+                _file().with_name("users.json.bak").unlink(missing_ok=True)
+            except OSError:
+                pass
+        log.info("users.json 접속 토큰을 해시 저장으로 마이그레이션함")
+    return users
 
 
-def _save(users: dict[str, User]) -> None:
-    f = _file()
-    tmp = f.with_suffix(".tmp")
-    tmp.write_text(json.dumps([asdict(u) for u in users.values()], ensure_ascii=False, indent=1), encoding="utf-8")
-    tmp.replace(f)
+def _save(users: dict[str, User], *, backup: bool = True) -> None:
+    statefile.save_json(_file(), [_record(u) for u in users.values()], secret=True, backup=backup)
+
+
+def _issue_token(u: User) -> None:
+    """새 접속 토큰 발급: 평문은 transient token 에만, 저장용 해시를 함께 채운다."""
+    u.token = secrets.token_urlsafe(24)
+    u.token_hash = statefile.token_hash(u.token)
 
 
 def by_token(token: str) -> User | None:
@@ -135,8 +205,9 @@ def by_token(token: str) -> User | None:
         return None
     if settings.auth_token and hmac.compare_digest(token.encode(), settings.auth_token.encode()):
         return owner()
+    digest = statefile.token_hash(token)
     for u in _load().values():
-        if u.active and hmac.compare_digest(token.encode(), u.token.encode()):
+        if u.active and u.token_hash and hmac.compare_digest(digest, u.token_hash):
             return u
     return None
 
@@ -170,7 +241,10 @@ _NAME = re.compile(r"^[0-9A-Za-z가-힣_.-]{1,20}$")
 
 def add(name: str, perms: list[str] | None = None, ntfy_url: str = "", telegram_chat_id: str = "",
         password: str = "") -> tuple[User, str]:
-    """사용자를 추가하고 (User, 비밀번호)를 돌려준다. 비밀번호를 안 주면 만들어 준다."""
+    """사용자를 추가하고 (User, 비밀번호)를 돌려준다. 비밀번호를 안 주면 만들어 준다.
+
+    반환된 User.token 에만 접속 토큰 평문이 들어 있다 (파일에는 해시만 저장).
+    """
     name = name.strip()
     if not _NAME.match(name) or name in (OWNER, settings.owner_id):
         raise ValueError("아이디는 한글/영문/숫자 20자 이내로, 'owner'나 주인 아이디는 쓸 수 없어요.")
@@ -182,8 +256,9 @@ def add(name: str, perms: list[str] | None = None, ntfy_url: str = "", telegram_
         users = _load()
         if name in users and users[name].active:
             raise ValueError("이미 있는 이름이에요.")
-        u = User(name=name, token=secrets.token_urlsafe(24), perms=perms, ntfy_url=ntfy_url.strip(),
+        u = User(name=name, perms=perms, ntfy_url=ntfy_url.strip(),
                  telegram_chat_id=telegram_chat_id.strip(), password_hash=hash_password(password))
+        _issue_token(u)
         users[name] = u
         _save(users)
     return u, password
@@ -192,6 +267,7 @@ def add(name: str, perms: list[str] | None = None, ntfy_url: str = "", telegram_
 def update(name: str, perms: list[str] | None = None, ntfy_url: str | None = None,
            telegram_chat_id: str | None = None, new_token: bool = False, new_password: str | None = None,
            devices: list[str] | None = None) -> User:
+    """사용자 수정. new_token=True 면 반환된 User.token 에만 새 토큰 평문이 들어 있다."""
     with _lock:
         users = _load()
         u = users.get(name)
@@ -204,7 +280,7 @@ def update(name: str, perms: list[str] | None = None, ntfy_url: str | None = Non
         if telegram_chat_id is not None:
             u.telegram_chat_id = telegram_chat_id.strip()
         if new_token:
-            u.token = secrets.token_urlsafe(24)
+            _issue_token(u)
         if devices is not None:
             u.devices = [d.strip() for d in devices if d.strip()]
         if new_password is not None:
@@ -223,6 +299,7 @@ def remove(name: str) -> bool:
             return False
         u.active = False
         u.token = ""
+        u.token_hash = ""
         _save(users)
         return True
 
@@ -237,7 +314,10 @@ def all_records() -> list[User]:
 
 
 def reactivate(name: str) -> User:
-    """삭제(비활성)된 사용자를 다시 켠다. 새 접속 토큰을 발급하고 기존 비밀번호는 그대로 둔다."""
+    """삭제(비활성)된 사용자를 다시 켠다. 새 접속 토큰을 발급하고 기존 비밀번호는 그대로 둔다.
+
+    새 토큰 평문은 반환된 User.token 에만 들어 있다 (이미 활성이면 빈 문자열).
+    """
     with _lock:
         users = _load()
         u = users.get(name)
@@ -246,7 +326,7 @@ def reactivate(name: str) -> User:
         if u.active:
             return u
         u.active = True
-        u.token = secrets.token_urlsafe(24)
+        _issue_token(u)
         _save(users)
         return u
 

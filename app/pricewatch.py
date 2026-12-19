@@ -162,7 +162,7 @@ async def loop() -> None:
                 res = await check_all(ALL)
                 log.info("가격 확인 %d건 완료", len(res))
             except Exception as e:  # noqa: BLE001
-                log.warning("가격 확인 루프 오류: %s", e)
+                log.warning("가격 확인 루프 오류: %s", e, exc_info=True)
         await asyncio.sleep(max(1, settings.price_check_hours) * 3600)
 
 

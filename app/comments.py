@@ -7,13 +7,13 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import re
 import secrets
 import time
 from pathlib import Path
 
+from . import statefile
 from .browser import pool
 from .config import settings
 from .extract import naver_blog_mobile_url
@@ -42,17 +42,30 @@ def _state_path() -> Path:
     return p / "comments.json"
 
 
+# 저장 필드 화이트리스트 (모르는 필드는 로드 때 버림)
+_FIELDS = ("ts", "blog_id", "log_no", "text")
+
+
 def _load() -> list[dict]:
-    try:
-        return json.loads(_state_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return []
+    """게시 기록 읽기. 파일 손상 시 StateCorruptError (덮어쓰기 방지)."""
+    raw = statefile.load_json(_state_path(), list, expect=list, secret=True)
+    out = []
+    for item in raw:
+        if not isinstance(item, dict) or not isinstance(item.get("ts"), (int, float)):
+            continue
+        out.append({
+            "ts": float(item["ts"]),
+            "blog_id": item.get("blog_id") if isinstance(item.get("blog_id"), str) else "",
+            "log_no": item.get("log_no") if isinstance(item.get("log_no"), str) else "",
+            "text": item.get("text") if isinstance(item.get("text"), str) else "",
+        })
+    return out
 
 
 def _save(history: list[dict]) -> None:
     cutoff = time.time() - 30 * 86400
-    history = [h for h in history if h["ts"] > cutoff]
-    _state_path().write_text(json.dumps(history, ensure_ascii=False, indent=1), encoding="utf-8")
+    rows = [{k: h.get(k) for k in _FIELDS} for h in history if h["ts"] > cutoff]
+    statefile.save_json(_state_path(), rows, secret=True)
 
 
 def post_key(url: str) -> tuple[str, str]:

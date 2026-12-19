@@ -134,6 +134,12 @@ async def _try(c: httpx.AsyncClient, candidates: list[str], msgs: list[dict], ma
 async def ask(prompt: str, system: str = "", model: str = "", max_tokens: int = 4096) -> dict:
     if not configured():
         raise OpenRouterError("OPENROUTER_API_KEY가 설정되지 않았어요.")
+    from . import quota
+
+    try:
+        quota.check_and_count("openrouter")
+    except quota.QuotaError as e:
+        raise OpenRouterError(str(e)) from e
     want = (model or settings.openrouter_model or "free").strip()
     async with httpx.AsyncClient(timeout=180) as c:
         if want == "free":
@@ -168,6 +174,12 @@ async def ask_many(prompt: str, system: str = "", models: list[str] | None = Non
     """같은 질문을 여러 모델에 동시에, 서로의 답을 모르게 따로 물어봄. 칸마다 {model, text} 또는 {model, error}."""
     if not configured():
         raise OpenRouterError("OPENROUTER_API_KEY가 설정되지 않았어요.")
+    from . import quota
+
+    try:
+        quota.check_and_count("openrouter")
+    except quota.QuotaError as e:
+        raise OpenRouterError(str(e)) from e
     words = [m.strip() for m in (models or []) if m.strip()]
     msgs = _msgs(prompt, system)
     async with httpx.AsyncClient(timeout=180) as c:

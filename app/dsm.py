@@ -7,8 +7,12 @@
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import json
 import logging
+import ssl
+from urllib.parse import urlparse
 
 import httpx
 
@@ -36,15 +40,40 @@ class DSM:
     def __init__(self) -> None:
         self.sid: str | None = None
 
+    _fp_checked = False
+
+    async def _check_fingerprint(self) -> None:
+        """DSM_CERT_FINGERPRINT(sha256, 콜론 허용)가 있으면 인증서 지문을 고정 검증한다."""
+        fp = (getattr(settings, "dsm_cert_fingerprint", "") or "").replace(":", "").lower()
+        if not fp or DSM._fp_checked:
+            return
+        u = urlparse(settings.dsm_url)
+        if u.scheme != "https":
+            raise DsmError("인증서 지문 고정은 https DSM_URL 에서만 쓸 수 있어요.")
+
+        def _fetch() -> str:
+            ctx = ssl._create_unverified_context()
+            with ctx.wrap_socket(__import__("socket").create_connection((u.hostname, u.port or 443), timeout=10),
+                                 server_hostname=u.hostname) as sock:
+                der = sock.getpeercert(binary_form=True)
+            return hashlib.sha256(der).hexdigest()
+
+        got = await asyncio.to_thread(_fetch)
+        if got != fp:
+            raise DsmError("DSM 인증서 지문이 설정값과 달라요. 중간자 공격이거나 인증서가 바뀐 거예요.")
+        DSM._fp_checked = True
+
     def _client(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(base_url=settings.dsm_url, timeout=15, verify=settings.dsm_verify_ssl)
 
     async def _login(self, c: httpx.AsyncClient) -> str:
         if not configured():
             raise DsmError("DSM_URL / DSM_USER / DSM_PASSWORD 를 .env 에 설정해야 NAS 상태를 볼 수 있어요.")
-        r = await c.get(
+        await self._check_fingerprint()
+        # 비밀번호가 URL 쿼리(로그)에 남지 않게 POST 본문으로 보낸다
+        r = await c.post(
             "/webapi/entry.cgi",
-            params={
+            data={
                 "api": "SYNO.API.Auth",
                 "version": "6",
                 "method": "login",
@@ -325,9 +354,10 @@ async def container_logs(name: str, lines: int = 50, keyword: str = "", level: s
         raise last or DsmError("컨테이너 로그를 가져오지 못했어요.")
     logs = data.get("logs") or []
     return [
-        {"created": l.get("created") or "", "stream": l.get("stream") or "", "text": l.get("text") or ""}
-        for l in logs
-        if isinstance(l, dict)
+        {"created": entry.get("created") or "", "stream": entry.get("stream") or "",
+         "text": entry.get("text") or ""}
+        for entry in logs
+        if isinstance(entry, dict)
     ]
 
 

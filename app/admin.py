@@ -11,7 +11,8 @@
 - DELETE /api/admin/chat : 세션 대화 기록 초기화 (?session_id=... 또는 {"session_id": "..."})
 
 인증: Authorization: Bearer <ADMIN_API_TOKEN>. ADMIN_API_TOKEN 이 비어 있으면 503 으로 꺼진다.
-CORS: ADMIN_CORS_ORIGINS (기본 "*", 쉼표로 허용 Origin 지정 가능).
+인증 실패는 IP 기준으로 제한한다(10분에 10번 실패하면 429).
+CORS: ADMIN_CORS_ORIGINS (기본 비어 있음 = 허용 안 함, 쉼표로 허용 Origin 지정 가능).
 """
 
 from __future__ import annotations
@@ -19,7 +20,6 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import hmac
-import json
 import logging
 import re
 import time
@@ -30,10 +30,34 @@ from starlette.responses import JSONResponse, Response
 
 from . import agent, datalab, daum, db, dsm, gemini, naver, openrouter, runtime_config, tavily, users
 from .config import settings
+from .ratelimit import LoginLimiter, client_ip
 
 log = logging.getLogger(__name__)
 
-VERSION = "0.4.0"
+def _version() -> str:
+    """APP_VERSION 환경변수 → 패키지 메타데이터 → git describe → 폴백 순."""
+    import os
+    import subprocess
+    from importlib import metadata
+
+    if os.environ.get("APP_VERSION"):
+        return os.environ["APP_VERSION"].strip()
+    for name in ("synology-mcp", "naver-mcp"):
+        try:
+            return metadata.version(name)
+        except metadata.PackageNotFoundError:
+            pass
+    try:
+        out = subprocess.run(["git", "describe", "--tags", "--always"], capture_output=True,
+                             text=True, timeout=3)
+        if out.returncode == 0 and out.stdout.strip():
+            return out.stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return "0.4.0+unknown"
+
+
+VERSION = _version()
 STARTED_AT = time.time()
 
 
@@ -46,7 +70,7 @@ def _iso(ts: float | None = None) -> str:
 
 
 def _cors_headers(origin: str | None) -> dict[str, str]:
-    raw = settings.admin_cors_origins or "*"
+    raw = settings.admin_cors_origins or ""
     allowed = [o.strip() for o in raw.split(",") if o.strip()]
     if "*" in allowed:
         allow = "*"
@@ -78,6 +102,10 @@ def admin_token() -> str:
     return (settings.admin_api_token or "").strip()
 
 
+# 관리 API 인증 실패 제한 (IP 기준, 10분에 10번). XFF 위조로는 IP를 바꿀 수 없다.
+_auth_limiter = LoginLimiter(limit=10, window=600.0)
+
+
 def _check_auth(request: Request) -> tuple[bool, Response | None]:
     token = admin_token()
     if not token:
@@ -90,9 +118,22 @@ def _check_auth(request: Request) -> tuple[bool, Response | None]:
             503,
             request,
         )
+    ip = client_ip(request)
+    wait = _auth_limiter.retry_after(ip)
+    if wait > 0:
+        resp = _json(
+            {"ok": False, "error": "too_many_attempts",
+             "message": "인증 실패가 너무 많아요. 잠시 뒤에 다시 해 주세요.",
+             "retry_after": int(wait) + 1},
+            429,
+            request,
+        )
+        resp.headers["Retry-After"] = str(int(wait) + 1)
+        return False, resp
     header = request.headers.get("authorization", "")
     given = header[7:].strip() if header.lower().startswith("bearer ") else ""
     if not given or not hmac.compare_digest(given.encode(), token.encode()):
+        _auth_limiter.record_failure(ip)
         resp = _json(
             {"ok": False, "error": "unauthorized", "message": "Authorization: Bearer <ADMIN_API_TOKEN> 헤더가 필요해요."},
             401,
@@ -100,6 +141,7 @@ def _check_auth(request: Request) -> tuple[bool, Response | None]:
         )
         resp.headers["WWW-Authenticate"] = "Bearer"
         return False, resp
+    _auth_limiter.record_success(ip, clear_ip=True)
     return True, None
 
 

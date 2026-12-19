@@ -32,6 +32,10 @@ Claude나 Gemini가 **네이버 블로그·쇼핑·웹을 직접 검색하고 �
 | 도움말 | `help` / `set_my_alerts` | 로그인한 사람 권한에 맞춘 기능 안내·예시 문장, 내 알림(ntfy·텔레그램) 직접 설정 |
 | 사용자 관리 | `user_invite` / `invite_list` / `invite_revoke` / `whoami` / `user_add` / `user_list` / `user_update` / `user_remove` / `change_my_password` | 가족 계정 만들기·권한·비밀번호 지정/재발급·삭제 (주인만), 본인 비밀번호 바꾸기 (누구나) |
 | 댓글 (기본 꺼짐) | `comment_preview` / `comment_post` / `comment_history` / `naver_login_status` | 블로그 글을 읽고 댓글 초안 → **사용자가 승인한 것만** 한 건씩 게시 |
+| 노트 | `obsidian_search` / `obsidian_list` / `obsidian_read` / `obsidian_write` | 옵시디언 보관함 노트 검색·목록·읽기·쓰기 |
+| 브리핑 | `briefing_status` / `briefing_run` / `briefing_toggle` | 정기 브리핑 상태 확인·즉시 실행·켜고 끄기 (주인) |
+| 카톡 | `kakao_chat_link` / `kakao_chat_history` / `send_me_message` | 카톡 챗봇 연결·대화 기록·나에게 메시지 보내기 |
+| 기타 | `nas_download_status` / `naver_api_check` | 다운로드 진행 상태, 네이버 API 키 연결 확인 |
 
 협찬 판별은 "소정의 원고료", "제품을 제공받아", "쿠팡 파트너스", "체험단" 같은 표기를 찾아서 합니다. "내돈내산" 표기는 반대로 표시해 줍니다.
 
@@ -330,7 +334,7 @@ NAS가 정해진 시각에 네이버 증시 API·뉴스를 모으고 **Gemini**(
 `.env`에 `ADMIN_API_TOKEN`(임의의 긴 문자열)을 넣고 컨테이너를 다시 시작하면 켜져요. **비어 있으면 관리 API는 503으로 꺼져 있어요.**
 ```yaml
 ADMIN_API_TOKEN: "아무도 모를 긴 문자열"
-# ADMIN_CORS_ORIGINS: "https://피클미니앱주소"   # 기본 "*" (쉼표로 여러 개 지정 가능)
+# ADMIN_CORS_ORIGINS: "https://피클미니앱주소"   # 기본 비어 있음 (쉼표로 여러 개 지정 가능)
 ```
 모든 요청에 `Authorization: Bearer <ADMIN_API_TOKEN>` 헤더가 필요해요. (MCP 로그인과 별개인 관리용 키예요.)
 
@@ -456,7 +460,7 @@ ADMIN_API_TOKEN: "아무도 모를 긴 문자열"
 | 묶음 | 환경변수 | 설명 |
 |---|---|---|
 | 로그인 | `PUBLIC_URL` `OWNER_ID` `OWNER_PASSWORD` `MCP_AUTH_TOKEN` | 바깥 주소, 주인 계정, 비밀 주소용 토큰(선택) |
-| 관리 API | `ADMIN_API_TOKEN` `ADMIN_CORS_ORIGINS` | `/api/admin/...` Bearer 토큰(비우면 꺼짐), 허용 Origin(기본 `*`) |
+| 관리 API | `ADMIN_API_TOKEN` `ADMIN_CORS_ORIGINS` | `/api/admin/...` Bearer 토큰(비우면 꺼짐), 허용 Origin(기본 비어 있음) |
 | 서버 | `MCP_HOST` `MCP_PORT` `MCP_TRANSPORT` `DATA_DIR` `TZ` | 기본값 그대로 쓰면 돼요 (`DATA_DIR` 기본 `/data`) |
 | 검색 | `NAVER_CLIENT_ID/SECRET` `NAVER_HUB_CLIENT_ID/SECRET` `TAVILY_API_KEY` `KAKAO_REST_KEY` | 네이버(개발자센터/API HUB), Tavily, 다음·카카오맵 |
 | AI | `GEMINI_API_KEY` `GEMINI_MODEL` `OPENROUTER_API_KEY` `OPENROUTER_MODEL` | 제미니(기본 auto: Helium, pro: Carbon), OpenRouter 무료 모델 |
@@ -479,3 +483,14 @@ MCP_AUTH_TOKEN=dev python -m app.server   # http://localhost:8000/mcp/dev (로�
 ```
 `MCP_TRANSPORT=stdio` 로 실행하면 Claude 데스크톱 등에서 로컬 stdio 서버로도 쓸 수 있습니다.
 
+
+## 보안 안내 (업데이트 시 확인)
+
+- **인증 없이 HTTP로 열리지 않아요.** `OWNER_PASSWORD`+`PUBLIC_URL` 또는 `MCP_AUTH_TOKEN` 중 하나가 없으면 서버가 기동을 거부합니다. 로컬 테스트용으로만 `ALLOW_NO_AUTH=1` 을 쓰세요 (외부 공개 금지).
+- **비밀 주소 방식(`/mcp/<토큰>`)은 폐지 예정이에요.** 토큰이 URL에 남아 프록시·브라우저 기록·로그에 노출됩니다. OAuth 로그인(아이디/비밀번호)이나 `Authorization: Bearer` 헤더 방식으로 옮겨 주세요.
+- **관리 API CORS 기본값이 비어 있어요.** 미니앱 등 다른 Origin에서 불러야 하면 `ADMIN_CORS_ORIGINS` 에 허용할 Origin을 명시하세요 (`*` 는 권장하지 않아요).
+- **역방향 프록시 뒤에서는 `TRUSTED_PROXIES`** 에 프록시 IP/CIDR를 넣어야 로그인 실패 제한이 실제 클라이언트 IP 기준으로 동작합니다. 안 넣으면 `X-Forwarded-For` 를 믿지 않아요.
+- **컨테이너는 비root(uid 1000)로 실행돼요.** 공유 폴더 쓰기가 안 되면 폴더 권한을 주거나 compose에 `user: "0:0"` 을 임시로 넣으세요. 포트 바인딩은 `MCP_BIND=127.0.0.1` 로 프록시 경유만 허용하는 게 안전해요.
+- **이미지 태그 고정:** `latest`+자동 pull 대신 `:sha-<커밋>` 같은 고정 태그를 쓰면 검증 안 된 업데이트가 바로 반영되지 않아요.
+- **DSM 인증서 지문 고정:** `DSM_CERT_FINGERPRINT`(sha256) 를 넣으면 DSM 인증서가 바뀔 때 접속을 거부합니다. DSM 전용 읽기 계정 사용을 권장해요.
+- **사용자별 일일 쿼터:** 가족 계정의 Gemini/OpenRouter/research 호출은 `QUOTA_GEMINI_DAILY`·`QUOTA_OPENROUTER_DAILY`·`QUOTA_RESEARCH_DAILY` 로 제한할 수 있어요 (0=무제한, 주인은 무제한).

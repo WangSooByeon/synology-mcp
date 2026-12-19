@@ -1,4 +1,3 @@
-import json
 from urllib.parse import quote
 
 import pytest
@@ -111,8 +110,9 @@ def test_admin_users_list_metadata_and_no_secret_exposure(client, data_dir):
 
     # 원문 비밀 값(token·password_hash)은 응답 어디에도 나오면 안 된다
     stored = users._load()["엄마"]
-    assert stored.token and stored.password_hash.startswith("scrypt$")
-    assert stored.token not in r.text and stored.password_hash not in r.text
+    # 접속 토큰은 해시로만 저장되고, 평문·해시 모두 응답에 나오지 않는다
+    assert stored.token_hash and stored.password_hash.startswith("scrypt$")
+    assert stored.token_hash not in r.text and stored.password_hash not in r.text
     assert "scrypt$" not in r.text and "password_hash" not in r.text and '"token"' not in r.text
     assert "haha1234" not in r.text
     # 파일에는 해시로만 저장돼 있어야 한다
@@ -184,14 +184,14 @@ def test_admin_users_update_perms_devices_password(client):
     assert j["user"]["perms"] == ["research", "memory", "photos"]
     assert j["user"]["devices"] == ["지수 폰", "태블릿"]
     assert users.login("지수", "second1234") and not users.login("지수", "first1234")
-    token_before = users.get("지수").token
+    token_before = users.get("지수").token_hash
 
     # 비밀번호를 안 보내면 비밀번호·토큰은 그대로
     r = client.post("/api/admin/users", headers=AUTH, json={"name": "지수", "perms": ["nas_files"]})
     assert r.status_code == 200
     assert r.json()["user"]["perms"] == ["nas_files"]
     assert r.json()["user"]["devices"] == ["지수 폰", "태블릿"]
-    assert users.login("지수", "second1234") and users.get("지수").token == token_before
+    assert users.login("지수", "second1234") and users.get("지수").token_hash == token_before
 
     # 비어 있는 권한 목록은 그대로 비운다
     r = client.post("/api/admin/users", headers=AUTH, json={"name": "지수", "perms": []})
@@ -206,14 +206,14 @@ def test_admin_users_deactivate_and_reactivate(client):
     client.post("/api/admin/users", headers=AUTH, json={
         "name": "엄마", "password": "haha1234", "devices": ["엄마 폰"],
     })
-    old_token = users.get("엄마").token
+    old_hash = users.get("엄마").token_hash
 
     # active=false → 삭제(비활성)와 같음: 로그인·토큰 모두 막힘
     r = client.post("/api/admin/users", headers=AUTH, json={"name": "엄마", "active": False})
     assert r.status_code == 200 and r.json()["action"] == "deactivated"
     assert r.json()["user"]["active"] is False
     assert users.get("엄마") is None and users.login("엄마", "haha1234") is None
-    assert users.by_token(old_token) is None
+    assert users.all_records()[0].token_hash == ""  # 비활성 시 토큰 해시도 지움
 
     # 목록에는 비활성 기록이 active=false 로 남아 있다
     g = _by_name(client.get("/api/admin/users", headers=AUTH).json())
@@ -228,8 +228,8 @@ def test_admin_users_deactivate_and_reactivate(client):
     assert r.status_code == 200 and r.json()["action"] == "reactivated"
     assert r.json()["user"]["active"] is True and r.json()["user"]["devices"] == ["엄마 폰"]
     assert users.login("엄마", "haha1234") is not None
-    new_token = users.get("엄마").token
-    assert new_token and new_token != old_token and users.by_token(new_token).name == "엄마"
+    new_hash = users.get("엄마").token_hash
+    assert new_hash and new_hash != old_hash
 
 
 def test_admin_users_create_active_false_is_inactive(client):

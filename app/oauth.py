@@ -2,15 +2,20 @@
 아이디/비밀번호로 로그인하면 사람별 토큰이 발급된다.
 
 - 클라이언트 등록(DCR), 토큰, 리프레시 토큰은 SQLite에 저장 → 컨테이너를 재시작해도 로그인 유지
+- access/refresh 토큰은 DB에 SHA-256 해시로만 저장한다 (pair 도 해시). 옛 평문 행은
+  읽을 때 해시로 마이그레이션한다. 이미 교환한 refresh 토큰이 다시 오면 재사용으로 보고
+  그 사용자의 토큰을 전부 폐기한다 (사용된 refresh 해시는 원래 만료까지 보관).
 - 예전 방식(비밀 주소 /mcp/<토큰>, Bearer 토큰)도 load_access_token 에서 그대로 받아준다
 """
 
 from __future__ import annotations
 
 import html
+import logging
+import os
 import secrets
 import time
-from collections import defaultdict, deque
+from pathlib import Path
 
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
@@ -25,55 +30,159 @@ from mcp.server.auth.provider import (
 )
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 
-from . import db, users
+from . import db, statefile, users
+from .ratelimit import LoginLimiter, client_ip
+
+log = logging.getLogger(__name__)
 
 ACCESS_TTL = 24 * 3600
 REFRESH_TTL = 180 * 24 * 3600
 CODE_TTL = 300
 PENDING_TTL = 900
+CIMD_TTL = 3600
+CLEANUP_INTERVAL = 300  # 주기 정리를 실제로 돌리는 최소 간격(초)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS oauth_clients (client_id TEXT PRIMARY KEY, info TEXT NOT NULL, created REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS oauth_tokens (
-    token TEXT PRIMARY KEY,
+    token TEXT PRIMARY KEY,          -- 토큰 평문이 아니라 SHA-256 해시
     kind TEXT NOT NULL,              -- access / refresh
     client_id TEXT NOT NULL,
     subject TEXT NOT NULL,
     scopes TEXT NOT NULL DEFAULT '',
     resource TEXT,
     expires_at INTEGER,
-    pair TEXT                        -- 같은 묶음의 다른 토큰 (refresh ↔ access)
+    pair TEXT                        -- 같은 묶음의 다른 토큰 해시 (refresh ↔ access)
 );
 CREATE INDEX IF NOT EXISTS oauth_tokens_subject ON oauth_tokens(subject);
+CREATE TABLE IF NOT EXISTS oauth_used_refresh (
+    token_hash TEXT PRIMARY KEY,     -- 이미 교환된 refresh 토큰 해시 (재사용 탐지용)
+    subject TEXT NOT NULL,
+    client_id TEXT NOT NULL DEFAULT '',
+    used_at REAL NOT NULL,
+    expires_at INTEGER               -- 원래 refresh 만료까지 보관 후 정리
+);
+CREATE INDEX IF NOT EXISTS oauth_used_refresh_subject ON oauth_used_refresh(subject);
 """
+
+
+def _migrate_plaintext(c) -> None:
+    """옛 평문 토큰 행을 해시로 바꾼다. 해시(64자 hex)가 아닌 값만 대상."""
+    rows = c.execute(
+        "SELECT token, pair FROM oauth_tokens WHERE length(token) != 64 OR token GLOB '*[^0-9a-f]*'"
+        " OR (pair IS NOT NULL AND pair != '' AND (length(pair) != 64 OR pair GLOB '*[^0-9a-f]*'))"
+    ).fetchall()
+    for row in rows:
+        token, pair = row["token"], row["pair"]
+        new_token = token if statefile.is_token_hash(token) else statefile.token_hash(token)
+        new_pair = pair if not pair or statefile.is_token_hash(pair) else statefile.token_hash(pair)
+        if new_token != token:
+            c.execute("UPDATE OR IGNORE oauth_tokens SET token=?, pair=? WHERE token=?",
+                      (new_token, new_pair, token))
+            # 해시가 이미 있는 행과 겹치면(같은 토큰 중복) 평문 행을 지운다
+            c.execute("DELETE FROM oauth_tokens WHERE token=?", (token,))
+        elif new_pair != pair:
+            c.execute("UPDATE oauth_tokens SET pair=? WHERE token=?", (new_pair, token))
+    if rows:
+        log.info("OAuth 토큰 %d건을 해시 저장으로 마이그레이션함", len(rows))
+
+
+_last_chmod = 0.0
+
+
+def _chmod_db() -> None:
+    """토큰이 든 SQLite 파일(+WAL)을 0o600 으로 (best effort, 1분에 한 번만)."""
+    global _last_chmod
+    if time.time() - _last_chmod < 60:
+        return
+    _last_chmod = time.time()
+    try:
+        from .config import settings
+
+        base = Path(settings.data_dir) / "mcp.db"
+        for suffix in ("", "-wal", "-shm"):
+            p = base.with_name(base.name + suffix)
+            if p.exists():
+                os.chmod(p, 0o600)
+    except OSError:
+        pass
 
 
 def _c():
     c = db.conn()
     c.executescript(SCHEMA)
+    _migrate_plaintext(c)
+    _chmod_db()
     return c
 
 
-async def fetch_cimd(url: str) -> dict:
+async def fetch_cimd(url: str, transport=None) -> dict:
+    """CIMD 문서 읽기: https 공인 주소만, 리다이렉트 없음, 스트리밍으로 20KB 상한."""
+    import asyncio
+    import json
+
     import httpx
 
-    async with httpx.AsyncClient(timeout=8, follow_redirects=False) as c:
-        r = await c.get(url, headers={"Accept": "application/json"})
-        r.raise_for_status()
-        if len(r.content) > 20000:
-            raise ValueError("too large")
-        return r.json()
+    from . import urlguard
+
+    await asyncio.to_thread(urlguard.check_url, url, ("https",))
+    async with httpx.AsyncClient(timeout=8, follow_redirects=False, transport=transport) as c:
+        async with c.stream("GET", url, headers={"Accept": "application/json"}) as r:
+            if r.status_code != 200:
+                raise ValueError(f"CIMD 응답 오류: HTTP {r.status_code}")
+            data = await urlguard.read_capped(r, 20 * 1024)
+    return json.loads(data)
 
 
 class Provider:
     def __init__(self) -> None:
         self.pending: dict[str, dict] = {}
         self.codes: dict[str, AuthorizationCode] = {}
-        self.fails: dict[str, deque] = defaultdict(deque)
+        self.limiter = LoginLimiter(limit=10, window=600.0)
+        self.fails = self.limiter  # 하위 호환 별칭 (clear() 로 초기화 가능)
         self.cimd_cache: dict[str, tuple[float, OAuthClientInformationFull]] = {}
+        self._last_cleanup = 0.0
+
+    # ---- 만료 정리 ----
+    def cleanup(self, now: float | None = None) -> dict[str, int]:
+        """만료된 인메모리 세션(pending/codes/cimd_cache)과 DB 토큰을 정리한다."""
+        now = time.time() if now is None else now
+        counts = {"pending": 0, "codes": 0, "cimd_cache": 0, "tokens": 0, "used_refresh": 0}
+        for k in [k for k, v in self.pending.items() if now - v.get("ts", 0) > PENDING_TTL]:
+            self.pending.pop(k, None)
+            counts["pending"] += 1
+        for k in [k for k, v in self.codes.items() if v.expires_at < now]:
+            self.codes.pop(k, None)
+            counts["codes"] += 1
+        for k in [k for k, v in self.cimd_cache.items() if now - v[0] >= CIMD_TTL]:
+            self.cimd_cache.pop(k, None)
+            counts["cimd_cache"] += 1
+        # 로그인 실패 기록도 만료분을 비우게 한다 (제한기 내부 정리 유도)
+        try:
+            self.limiter.is_blocked("", "")
+        except Exception:  # noqa: BLE001
+            pass
+        c = _c()
+        counts["tokens"] = c.execute(
+            "DELETE FROM oauth_tokens WHERE expires_at IS NOT NULL AND expires_at < ?", (now,)
+        ).rowcount
+        counts["used_refresh"] = c.execute(
+            "DELETE FROM oauth_used_refresh WHERE expires_at IS NOT NULL AND expires_at < ?", (now,)
+        ).rowcount
+        self._last_cleanup = now
+        return counts
+
+    def _maybe_cleanup(self) -> None:
+        """요청 경로에서 주기적으로만 정리 (CLEANUP_INTERVAL 간격)."""
+        if time.time() - self._last_cleanup >= CLEANUP_INTERVAL:
+            try:
+                self.cleanup()
+            except Exception as e:  # noqa: BLE001 - 정리는 실패해도 요청을 막지 않음
+                log.warning("OAuth 세션 정리 실패: %s", e)
 
     # ---- 클라이언트 등록 ----
     async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
+        self._maybe_cleanup()
         if client_id.startswith("https://"):
             return await self._cimd_client(client_id)
         row = _c().execute("SELECT info FROM oauth_clients WHERE client_id=?", (client_id,)).fetchone()
@@ -110,6 +219,7 @@ class Provider:
 
     # ---- 로그인 화면으로 보내기 ----
     async def authorize(self, client: OAuthClientInformationFull, params: AuthorizationParams) -> str:
+        self._maybe_cleanup()
         now = time.time()
         for k in [k for k, v in self.pending.items() if now - v["ts"] > PENDING_TTL]:
             self.pending.pop(k, None)
@@ -138,6 +248,7 @@ class Provider:
 
     # ---- 코드 → 토큰 ----
     async def load_authorization_code(self, client, authorization_code: str) -> AuthorizationCode | None:
+        self._maybe_cleanup()
         c = self.codes.get(authorization_code)
         if not c or c.client_id != client.client_id or c.expires_at < time.time():
             return None
@@ -148,15 +259,20 @@ class Provider:
         now = int(time.time())
         c = _c()
         sc = " ".join(scopes)
+        # DB에는 해시만 (pair 도 상대 토큰의 해시)
         c.execute(
             "INSERT INTO oauth_tokens VALUES (?,?,?,?,?,?,?,?)",
-            (access, "access", client_id, subject, sc, resource, now + ACCESS_TTL, refresh),
+            (statefile.token_hash(access), "access", client_id, subject, sc, resource,
+             now + ACCESS_TTL, statefile.token_hash(refresh)),
         )
         c.execute(
             "INSERT INTO oauth_tokens VALUES (?,?,?,?,?,?,?,?)",
-            (refresh, "refresh", client_id, subject, sc, resource, now + REFRESH_TTL, access),
+            (statefile.token_hash(refresh), "refresh", client_id, subject, sc, resource,
+             now + REFRESH_TTL, statefile.token_hash(access)),
         )
         c.execute("DELETE FROM oauth_tokens WHERE expires_at < ?", (now,))
+        c.execute("DELETE FROM oauth_used_refresh WHERE expires_at IS NOT NULL AND expires_at < ?", (now,))
+        self._maybe_cleanup()
         return OAuthToken(access_token=access, expires_in=ACCESS_TTL, refresh_token=refresh, scope=sc or None)
 
     async def exchange_authorization_code(self, client, authorization_code: AuthorizationCode) -> OAuthToken:
@@ -166,34 +282,64 @@ class Provider:
                            authorization_code.resource)
 
     # ---- 리프레시 ----
+    def _check_refresh_reuse(self, c, digest: str) -> bool:
+        """이미 교환된 refresh 토큰이 다시 오면 재사용(탈취 의심)으로 보고
+        그 사용자의 토큰을 전부 폐기한다. 재사용이면 True."""
+        used = c.execute("SELECT subject FROM oauth_used_refresh WHERE token_hash=?", (digest,)).fetchone()
+        if not used:
+            return False
+        log.warning("사용된 refresh 토큰 재사용 감지: %s 의 토큰 전부 폐기", used["subject"])
+        c.execute("DELETE FROM oauth_tokens WHERE subject=?", (used["subject"],))
+        return True
+
     async def load_refresh_token(self, client, refresh_token: str) -> RefreshToken | None:
-        row = _c().execute(
-            "SELECT * FROM oauth_tokens WHERE token=? AND kind='refresh' AND client_id=?", (refresh_token, client.client_id)
+        self._maybe_cleanup()
+        digest = statefile.token_hash(refresh_token)
+        c = _c()
+        row = c.execute(
+            "SELECT * FROM oauth_tokens WHERE token=? AND kind='refresh' AND client_id=?", (digest, client.client_id)
         ).fetchone()
-        if not row or (row["expires_at"] and row["expires_at"] < time.time()):
+        if not row:
+            self._check_refresh_reuse(c, digest)
+            return None
+        if row["expires_at"] and row["expires_at"] < time.time():
             return None
         if not users.get(row["subject"]):
             return None  # 삭제된 사용자
-        return RefreshToken(token=row["token"], client_id=row["client_id"], scopes=row["scopes"].split(),
+        # token 에는 평문을 돌려준다 (DB 해시를 그대로 주면 교환 때 다시 해시돼 어긋남)
+        return RefreshToken(token=refresh_token, client_id=row["client_id"], scopes=row["scopes"].split(),
                             expires_at=row["expires_at"], resource=row["resource"], subject=row["subject"])
 
     async def exchange_refresh_token(self, client, refresh_token: RefreshToken, scopes: list[str]) -> OAuthToken:
         c = _c()
-        row = c.execute("SELECT pair FROM oauth_tokens WHERE token=?", (refresh_token.token,)).fetchone()
+        digest = statefile.token_hash(refresh_token.token)
+        row = c.execute("SELECT * FROM oauth_tokens WHERE token=? AND kind='refresh'", (digest,)).fetchone()
         if not row:
+            self._check_refresh_reuse(c, digest)
             raise TokenError("invalid_grant", "만료된 토큰이에요.")
-        c.execute("DELETE FROM oauth_tokens WHERE token IN (?, ?)", (refresh_token.token, row["pair"]))
+        if row["client_id"] != client.client_id:
+            raise TokenError("invalid_grant", "다른 클라이언트에 발급된 토큰이에요.")
+        # 재사용 탐지용으로 사용 기록을 원래 만료까지 보관
+        c.execute(
+            "INSERT OR REPLACE INTO oauth_used_refresh(token_hash, subject, client_id, used_at, expires_at)"
+            " VALUES (?,?,?,?,?)",
+            (digest, row["subject"], row["client_id"], time.time(),
+             row["expires_at"] or int(time.time()) + REFRESH_TTL),
+        )
+        c.execute("DELETE FROM oauth_tokens WHERE token IN (?, ?)", (digest, row["pair"] or ""))
         return self._issue(client.client_id, refresh_token.subject or "", scopes or refresh_token.scopes,
                            refresh_token.resource)
 
     # ---- 요청마다 토큰 확인 ----
     async def load_access_token(self, token: str) -> AccessToken | None:
+        self._maybe_cleanup()
         # 1) 예전 방식: 주인 비밀키 / 사용자별 비밀키
         u = users.by_token(token)
         if u:
             return AccessToken(token=token, client_id="static", scopes=[], subject=u.name)
-        # 2) OAuth 로그인 토큰
-        row = _c().execute("SELECT * FROM oauth_tokens WHERE token=? AND kind='access'", (token,)).fetchone()
+        # 2) OAuth 로그인 토큰 (DB에는 해시만 있음)
+        row = _c().execute("SELECT * FROM oauth_tokens WHERE token=? AND kind='access'",
+                           (statefile.token_hash(token),)).fetchone()
         if not row or (row["expires_at"] and row["expires_at"] < time.time()):
             return None
         if not users.get(row["subject"]):
@@ -204,19 +350,18 @@ class Provider:
     async def revoke_token(self, token) -> None:
         t = getattr(token, "token", token)
         c = _c()
-        row = c.execute("SELECT pair FROM oauth_tokens WHERE token=?", (t,)).fetchone()
-        c.execute("DELETE FROM oauth_tokens WHERE token IN (?, ?)", (t, row["pair"] if row else ""))
+        # 평문으로 오면 해시로, 이미 해시인 값으로 오면 그대로 찾는다
+        digest = statefile.token_hash(t)
+        row = c.execute("SELECT token, pair FROM oauth_tokens WHERE token IN (?, ?)", (digest, t)).fetchone()
+        if row:
+            c.execute("DELETE FROM oauth_tokens WHERE token IN (?, ?)", (row["token"], row["pair"] or ""))
 
     def logout_user(self, name: str) -> None:
         _c().execute("DELETE FROM oauth_tokens WHERE subject=?", (name,))
 
-    # ---- 로그인 실패 제한 (IP당 10분에 10번) ----
-    def too_many(self, ip: str) -> bool:
-        q = self.fails[ip]
-        now = time.time()
-        while q and now - q[0] > 600:
-            q.popleft()
-        return len(q) >= 10
+    # ---- 로그인 실패 제한 (IP·계정 기준, app/ratelimit.py) ----
+    def too_many(self, ip: str, account: str = "") -> bool:
+        return self.limiter.is_blocked(ip, account)
 
 
 provider = Provider()
@@ -263,13 +408,14 @@ async def login_get(request: Request) -> Response:
 async def login_post(request: Request) -> Response:
     form = await request.form()
     rid, username, password = str(form.get("req", "")), str(form.get("username", "")), str(form.get("password", ""))
-    ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "?").split(",")[0].strip()
+    ip = client_ip(request)
     if rid not in provider.pending:
         return HTMLResponse(GONE, status_code=400)
-    if provider.too_many(ip):
-        return _page(rid, "로그인 실패가 너무 많아요. 10분 뒤에 다시 해 주세요.", username)
+    if provider.too_many(ip, username):
+        return _page(rid, "로그인 실패가 너무 많아요. 잠시 뒤에 다시 해 주세요.", username)
     u = users.login(username, password)
     if not u:
-        provider.fails[ip].append(time.time())
+        provider.limiter.record_failure(ip, username)
         return _page(rid, "아이디 또는 비밀번호가 맞지 않아요.", username)
+    provider.limiter.record_success(ip, username)
     return RedirectResponse(provider.finish_login(rid, u), status_code=302)

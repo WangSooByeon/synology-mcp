@@ -7,13 +7,13 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 import threading
 from pathlib import Path
 from typing import Any, Callable
 
+from . import statefile
 from .config import settings
 
 log = logging.getLogger(__name__)
@@ -117,14 +117,8 @@ def _apply_attr(attr: str, value: Any) -> None:
 
 
 def _save() -> None:
-    f = _file()
-    tmp = f.with_suffix(".tmp")
-    tmp.write_text(json.dumps(_current, ensure_ascii=False, indent=1), encoding="utf-8")
-    try:
-        os.chmod(tmp, 0o600)
-    except OSError:
-        pass
-    tmp.replace(f)
+    # 비밀 키가 들어 있으므로 0o600 + 원자적 교체 + .bak (손상 파일은 덮어쓰지 않음)
+    statefile.save_json(_file(), dict(_current), secret=True)
 
 
 def normalize_key(key: str) -> str:
@@ -152,14 +146,16 @@ def add_listener(fn: Callable[[], None]) -> None:
 
 
 def load() -> dict[str, Any]:
-    """저장해 둔 런타임 설정을 읽어 settings 에 반영한다. 파일이 없으면 아무것도 안 한다."""
+    """저장해 둔 런타임 설정을 읽어 settings 에 반영한다. 파일이 없으면 아무것도 안 한다.
+
+    파일이 손상됐으면 StateCorruptError 를 낸다 — 빈 설정으로 시작해 다음 저장에서
+    저장된 API 키를 지워 버리는 것보다, 멈추고 .bak 로 복구하게 하는 쪽이 안전하다.
+    """
     global _loaded
     with _lock:
+        # 손상 시 예외가 나도 기존 _current 를 비우지 않게 먼저 읽는다
+        raw = statefile.load_json(_file(), dict, expect=dict, secret=True)
         _current.clear()
-        try:
-            raw = json.loads(_file().read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            raw = {}
         if isinstance(raw, dict):
             for key, value in raw.items():
                 try:
