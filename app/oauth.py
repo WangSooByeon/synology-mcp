@@ -183,6 +183,15 @@ class Provider:
     # ---- 클라이언트 등록 ----
     async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
         self._maybe_cleanup()
+        from .config import settings
+
+        if client_id == f"{settings.public_url}/songi-client.json":
+            return OAuthClientInformationFull(
+                client_id=client_id, client_name="Songi (Muse)",
+                redirect_uris=["https://agent.meta.ai/api/hatch/oauth/callback"],
+                token_endpoint_auth_method="none",
+                grant_types=["authorization_code", "refresh_token"],
+                response_types=["code"])
         if client_id.startswith("https://"):
             return await self._cimd_client(client_id)
         row = _c().execute("SELECT info FROM oauth_clients WHERE client_id=?", (client_id,)).fetchone()

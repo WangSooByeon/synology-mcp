@@ -2351,6 +2351,19 @@ if OAUTH:
     from .oauth import login_get, login_post
 
     mcp.custom_route("/login", methods=["GET"])(login_get)
+
+    @mcp.custom_route("/songi-client.json", methods=["GET"])
+    async def songi_client(_: Request):
+        from .config import settings
+
+        return JSONResponse({
+            "client_id": f"{settings.public_url}/songi-client.json",
+            "client_name": "Songi (Muse)",
+            "redirect_uris": ["https://agent.meta.ai/api/hatch/oauth/callback"],
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"],
+            "token_endpoint_auth_method": "none",
+        })
     mcp.custom_route("/login", methods=["POST"])(login_post)
     from .invites import join_get, join_post
 
