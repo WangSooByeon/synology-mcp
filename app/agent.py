@@ -364,6 +364,7 @@ async def _oai_loop(c: httpx.AsyncClient, url: str, headers: dict, model: str, u
 async def _free(user: users.User, history: list[dict], text: str, tools: list[dict],
                 trace: dict | None = None, system_text: str | None = None) -> tuple[str, str]:
     errors = []
+    deadline = time.time() + 150  # 채팅 전체 제한(180초) 안에서 후보를 나눠 쓴다
     async with httpx.AsyncClient(timeout=45) as c:
         if settings.gemini_api_key:
             from . import gemini
@@ -373,11 +374,13 @@ async def _free(user: users.User, history: list[dict], text: str, tools: list[di
             except Exception as e:  # noqa: BLE001
                 models, _ = [], errors.append(f"Gemini 목록: {e}")
             for model in models:
+                if time.time() > deadline:
+                    break
                 try:
                     out = await asyncio.wait_for(
                         _oai_loop(c, GEMINI_OAI, {"Authorization": f"Bearer {settings.gemini_api_key}"},
                                   model, user, history, text, tools, trace=trace, system_text=system_text),
-                        timeout=40)
+                        timeout=max(10, min(35, deadline - time.time())))
                     if out:
                         return out, "gemini"
                 except Exception as e:  # noqa: BLE001
@@ -392,11 +395,13 @@ async def _free(user: users.User, history: list[dict], text: str, tools: list[di
             if "openrouter/free" not in cands:
                 cands.append("openrouter/free")
             for mid in cands:
+                if time.time() > deadline:
+                    break
                 try:
                     out = await asyncio.wait_for(
                         _oai_loop(c, f"{OPENROUTER}/chat/completions", openrouter._headers(), mid,
                                   user, history, text, tools, trace=trace, system_text=system_text),
-                        timeout=40)
+                        timeout=max(10, min(35, deadline - time.time())))
                     if out:
                         return out, "openrouter"
                 except Exception as e:  # noqa: BLE001
