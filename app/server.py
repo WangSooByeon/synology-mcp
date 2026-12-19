@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import functools
-import hmac
 from contextlib import asynccontextmanager
 import logging
 from typing import Literal
@@ -833,7 +832,7 @@ async def ask_gemini(question: str, context: str = "", use_google_search: bool =
         question: 제미니에게 할 질문 (한국어 가능)
         context: 함께 줄 참고 자료 (검색 결과, 페이지 본문 등, 선택)
         use_google_search: True면 제미니가 구글 검색으로 최신 정보를 찾아 출처와 함께 답함
-        model: 비우면 설정값(기본: 최신 flash). "pro"면 최신 pro 모델
+        model: 비우면 설정값(기본 auto = 최신 무료·빠른 모델: Gemini Helium → Hydrogen → Flash). "pro"면 가장 똑똑한 모델(Gemini Carbon)
     """
     prompt = question if not context else f"{question}\n\n[참고 자료]\n{context[:60000]}"
     try:

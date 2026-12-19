@@ -15,13 +15,21 @@ def _serve(tmp_path):
         (tmp_path / f"good{i}.html").write_text(ARTICLE.format(t=f"좋은글{i}", body=GOOD), encoding="utf-8")
     (tmp_path / "ad.html").write_text(ARTICLE.format(t="광고글", body=AD), encoding="utf-8")
     h = partial(http.server.SimpleHTTPRequestHandler, directory=str(tmp_path))
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), h)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    return srv, f"http://127.0.0.1:{srv.server_port}"
+
+    def start():
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), h)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        return srv, f"http://127.0.0.1:{srv.server_port}"
+
+    # 블로그 결과와 웹 결과가 서로 다른 도메인(포트)으로 보이게 서버를 하나 더 띄운다
+    # (localhost 이름은 해석되지 않는 환경이 있어서 127.0.0.1 + 다른 포트를 쓴다)
+    srv, base = start()
+    srv2, alt = start()
+    return srv, base, srv2, alt
 
 
 def test_research_filters_sponsored(tmp_path, monkeypatch):
-    srv, base = _serve(tmp_path)
+    srv, base, srv2, alt = _serve(tmp_path)
     monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
 
     async def fake_naver(kind, q, n=10, sort="sim"):
@@ -31,13 +39,15 @@ def test_research_filters_sponsored(tmp_path, monkeypatch):
         return []
 
     async def fake_web(q, n=10):
-        alt = base.replace("127.0.0.1", "localhost")
         return [{"title": f"좋은글{i}", "url": f"{alt}/good{i}.html", "snippet": "", "source": "web"} for i in (1, 2, 3)]
 
     monkeypatch.setattr(naver, "search", fake_naver)
     monkeypatch.setattr(websearch, "search", fake_web)
-    r = asyncio.run(research.gather("로봇청소기", "general", 4))
-    srv.shutdown()
+    try:
+        r = asyncio.run(research.gather("로봇청소기", "general", 4))
+    finally:
+        srv.shutdown()
+        srv2.shutdown()
     urls = [d["url"] for d in r["documents"]]
     assert len(urls) >= 2, r
     assert f"{base}/ad.html" not in urls

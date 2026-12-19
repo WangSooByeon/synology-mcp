@@ -14,9 +14,24 @@ log = logging.getLogger(__name__)
 
 _BLOCKED = {"image", "media", "font"}
 MOBILE_UA = (
-    "Mozilla/5.0 (Linux; Android 14; SM-S921N) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+    "Mozilla/5.0 (Linux; Android 16; SM-S921N) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
 )
+
+# DS918+ (mem_limit 3g)에서 Chromium이 메모리를 과하게 쓰지 않도록 하는 실행 인자
+_LAUNCH_ARGS = [
+    "--disable-dev-shm-usage",   # /dev/shm이 작아도 넘어짐 방지 (compose shm_size와 함께)
+    "--no-sandbox",              # NAS 공유 폴더 권한 때문에 root로 실행
+    "--disable-gpu",             # GPU 없는 NAS
+    "--disable-extensions",
+    "--disable-background-networking",
+    "--disable-sync",
+    "--disable-default-apps",
+    "--disable-translate",
+    "--mute-audio",
+    "--no-first-run",
+    "--renderer-process-limit=4",  # 탭이 많아도 렌더러 프로세스는 4개까지만
+]
 
 
 class BrowserPool:
@@ -24,19 +39,41 @@ class BrowserPool:
         self._pw: Playwright | None = None
         self._browser: Browser | None = None
         self._lock = asyncio.Lock()
-        self._sem = asyncio.Semaphore(settings.max_pages)
+        self._sem = asyncio.Semaphore(max(1, settings.max_pages))
+
+    @property
+    def running(self) -> bool:
+        """브라우저가 살아 있는지. (브라우저가 죽으면 webcontrol 세션도 함께 정리한다)"""
+        return bool(self._browser is not None and self._browser.is_connected())
+
+    async def _launch(self) -> Browser:
+        assert self._pw is not None
+        return await self._pw.chromium.launch(
+            headless=True,
+            executable_path=settings.browser_path or None,
+            args=_LAUNCH_ARGS,
+        )
 
     async def _ensure(self) -> Browser:
         async with self._lock:
             if self._browser is None or not self._browser.is_connected():
+                if self._browser is not None:
+                    log.warning("Chromium 연결이 끊어져 다시 시작합니다")
+                    self._browser = None
                 if self._pw is None:
                     self._pw = await async_playwright().start()
                 log.info("Chromium 시작")
-                self._browser = await self._pw.chromium.launch(
-                    headless=True,
-                    executable_path=settings.browser_path or None,
-                    args=["--disable-dev-shm-usage", "--no-sandbox"],
-                )
+                try:
+                    self._browser = await self._launch()
+                except Exception:
+                    # Playwright 프로세스가 반쯤 죽은 경우 한 번 새로 띄워 본다
+                    log.warning("Chromium 시작 실패, Playwright를 다시 시작해 봅니다", exc_info=True)
+                    try:
+                        await self._pw.stop()
+                    except Exception:  # noqa: BLE001
+                        pass
+                    self._pw = await async_playwright().start()
+                    self._browser = await self._launch()
             return self._browser
 
     async def new_context(self, mobile: bool = False, **extra):
@@ -73,7 +110,10 @@ class BrowserPool:
                 pg.set_default_timeout(settings.page_timeout_ms)
                 yield pg
             finally:
-                await ctx.close()
+                try:
+                    await ctx.close()
+                except Exception as e:  # noqa: BLE001 - 이미 닫혔거나 브라우저가 죽은 경우
+                    log.debug("브라우저 컨텍스트 닫기 실패: %s", e)
 
     async def get_html(self, url: str, wait_selector: str | None = None, cookies: list[dict] | None = None,
                        settle_ms: int = 0) -> tuple[str, str]:
@@ -95,12 +135,18 @@ class BrowserPool:
             return page.url, await page.content()
 
     async def close(self) -> None:
-        if self._browser:
-            await self._browser.close()
-        if self._pw:
-            await self._pw.stop()
-        self._browser = None
-        self._pw = None
+        browser, pw = self._browser, self._pw
+        self._browser, self._pw = None, None
+        if browser:
+            try:
+                await browser.close()
+            except Exception as e:  # noqa: BLE001
+                log.debug("Chromium 닫기 실패: %s", e)
+        if pw:
+            try:
+                await pw.stop()
+            except Exception as e:  # noqa: BLE001
+                log.debug("Playwright 정지 실패: %s", e)
 
 
 pool = BrowserPool()

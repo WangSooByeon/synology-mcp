@@ -16,7 +16,7 @@ Claude나 Gemini가 **네이버 블로그·쇼핑·웹을 직접 검색하고 �
 | | `browser_open` / `browser_act` / `browser_close` | NAS 안 브라우저를 직접 조작 (검색창 입력, 버튼·탭 누르기, 옵션 고르기). 화면 대신 '누를 수 있는 것 [번호] + 페이지 글'을 글자로 돌려줌. 주인 전용(권한 `browser`) |
 | 다른 AI | `ask_openrouter` | OpenRouter로 DeepSeek·Qwen·Llama 등 다른 AI(기본 무료 모델 자동)에게 물어보고 비교 (주인 키, 기본 주인만) |
 | AI 비교 | `compare_ai` | 같은 질문을 서로 다른 회사 AI 여러 곳(기본 무료 모델 3곳)에 동시에 따로 물어 나란히 보여 주고, Claude가 공통점·차이점 정리 (OpenRouter 권한) |
-| 제미니 | `ask_gemini` | Claude가 Google Gemini에게 두 번째 의견을 물어보고(구글 검색 출처 포함) 자기 답과 비교 (주인 API 키, 기본 주인만) |
+| 제미니 | `ask_gemini` | Claude가 Google Gemini에게(최신 모델 자동 선택: Helium → Flash, pro는 Carbon) 두 번째 의견을 물어보고(구글 검색 출처 포함) 자기 답과 비교 (주인 API 키, 기본 주인만) |
 | 유튜브 | `youtube_search` | 유튜브 영상 검색 (리뷰 영상 찾기) |
 | | `youtube_transcript` | 영상 자막을 타임스탬프와 함께 가져와 요약할 수 있게 해 줌 |
 | 메모리 | `memory_save` / `memory_search` / `memory_delete` | 취향·결론·메모를 NAS에 저장하고 다음 검색 때 참고. 검색 기록은 자동 저장. Claude·Gemini가 같은 기억을 공유 |
@@ -268,7 +268,10 @@ Claude에게 "제미니한테도 물어봐"라고 하면 Claude가 제미니 답
 5. 브라우저로 `https://내주소/health` 열어서 `"gemini":true` 확인
 6. Claude에게 "로봇청소기 추천을 제미니한테도 물어보고 비교해줘"
 
-- 모델은 자동으로 그때그때 최신 Flash를 써요. 더 똑똑한 Pro를 쓰려면 `GEMINI_MODEL: "pro"` (무료 한도가 작거나 유료일 수 있어요).
+- 모델은 기본(`GEMINI_MODEL: "auto"`)이면 그때그때 쓸 수 있는 **최신 무료·빠른 모델**을 자동으로 고릅니다: **Gemini Helium**(2026-12-18 출시, Gemini 4 세대) → Gemini Hydrogen → 최신 Flash → Flash-Lite 순.
+  Gemini 4 세대부터는 모델 이름에 `flash`/`pro` 대신 **Helium·Hydrogen·Neon·Carbon·Argon** 같은 고유 이름을 써요. `pick_model` 이 그 이름도 알아서 최신 세대를 고르고, 모델이 없어졌거나(404) 한도·혼잡(429)이면 다음 후보로 자동으로 다시 시도합니다.
+- 더 똑똑한 모델을 쓰려면 `GEMINI_MODEL: "pro"` → **Gemini Carbon**(가장 강한 추론, 유료) → Gemini Neon → Gemini Argon(2026-12-15 폐지, Carbon 자동 연결) 순. 무료 한도가 작거나 유료일 수 있어요.
+- 특정 모델을 직접 지정할 수도 있어요 (예: `GEMINI_MODEL: "gemini-helium"`, `"gemini-4-carbon"`). 자세한 목록은 [Gemini 모델 안내](https://aistudio.google.com/docs/models)를 보세요.
 - 무료로도 쓸 수 있지만 하루 사용량 한도가 있어요. 결제 정보를 등록하지 않으면 요금이 나가지 않아요.
 - 키는 비밀번호와 같아요. 채팅에 붙여넣지 마세요. 가족에게 쓰게 하려면 `user_update`로 `gemini` 권한을 주세요.
 
@@ -288,7 +291,9 @@ Claude에게 "딥시크한테도 물어봐", "다른 AI 의견도 들어봐"라�
 - 공유기·DSM 같은 집 안 네트워크 주소는 열지 않아요.
 - 비밀번호·카드번호 칸에는 입력하지 않고, 파일 올리기도 안 돼요.
 - 결제·주문·예약 확정·신청·글/댓글 올리기·삭제·가입·약관 동의 버튼은 서버가 먼저 멈추고, 사용자가 채팅에서 허락해야 누릅니다.
-- 사람마다 브라우저 2개까지, 5분 안 쓰면(길어도 20분 뒤) 자동으로 닫혀요.
+- 사람마다 브라우저 2개까지, 5분 안 쓰면(길어도 20분 뒤) 자동으로 닫혀요. 서버 전체로는 2개까지 열려요.
+- 60초마다 오래된 세션을 자동으로 정리하고, Chromium이 다시 시작되면 남아 있던 세션도 자동으로 닫아요.
+- 동시에 여는 탭 수는 `.env` 의 `MAX_BROWSER_PAGES`(기본 4)로 조절해요. 메모리가 부족하면 2~3으로 낮추고, 컨테이너에는 `mem_limit: 3g`·`shm_size: 1gb`·`init: true`가 들어 있습니다.
 
 ### 5-8. 네이버 블로그 댓글 (선택, 신중하게)
 자동으로 여러 곳에 다는 기능은 **일부러 없습니다**. 네이버는 반복·대량 댓글을 스팸으로 보고 계정을 제한할 수 있어요. 대신 이렇게 동작합니다.
@@ -331,9 +336,29 @@ Claude에게 "딥시크한테도 물어봐", "다른 AI 의견도 들어봐"라�
 | 위치 기록이 비어 있음 | 휴대폰 Traccar Client 서비스가 켜져 있는지, 위치 권한 '항상', 배터리 최적화 제외, Traccar 웹에서 기기가 '온라인'인지 |
 | 가게 이름이 엉뚱함 | 건물 안 GPS 오차로 옆 가게가 잡힐 수 있어요. 결과의 '근처' 후보를 함께 보세요 |
 | 컨테이너가 시작 안 됨 | `docker-compose.yml`에 없는 공유 폴더를 연결했는지 확인 |
-| 컨테이너가 자꾸 재시작 | Container Manager → 컨테이너 → 로그 확인, 메모리 3GB 제한 확인 |
+| 컨테이너가 자꾸 재시작 | Container Manager → 컨테이너 → 로그 확인, 메모리 3GB 제한 확인. `.env` 의 `MAX_BROWSER_PAGES` 를 2~3으로 낮춰 보세요 |
+| 브라우저가 느리거나 페이지가 자주 막힘 | `USER_AGENT`(기본 Chrome/159)나 `PAGE_TIMEOUT_MS`(기본 20000)를 조절. 오래된 세션은 60초마다 자동 정리돼요 |
+| Gemini가 모델을 못 찾음(404)·한도(429) | 잠시 뒤 다시 시도하고, 계속되면 `.env` 의 `GEMINI_MODEL` 을 `auto` 또는 `gemini-helium` 으로 두세요 |
 
 로그 보기: Container Manager → 컨테이너 → `naver-mcp` → 로그
+
+## 환경변수 한눈에 보기
+
+전체 예시와 설명은 [`.env.example`](.env.example)에 있어요. **필수는 `PUBLIC_URL`, `OWNER_ID`, `OWNER_PASSWORD` 뿐**이고 나머지는 비워 두면 그 기능만 꺼집니다.
+
+| 묶음 | 환경변수 | 설명 |
+|---|---|---|
+| 로그인 | `PUBLIC_URL` `OWNER_ID` `OWNER_PASSWORD` `MCP_AUTH_TOKEN` | 바깥 주소, 주인 계정, 비밀 주소용 토큰(선택) |
+| 서버 | `MCP_HOST` `MCP_PORT` `MCP_TRANSPORT` `DATA_DIR` `TZ` | 기본값 그대로 쓰면 돼요 (`DATA_DIR` 기본 `/data`) |
+| 검색 | `NAVER_CLIENT_ID/SECRET` `NAVER_HUB_CLIENT_ID/SECRET` `TAVILY_API_KEY` `KAKAO_REST_KEY` | 네이버(개발자센터/API HUB), Tavily, 다음·카카오맵 |
+| AI | `GEMINI_API_KEY` `GEMINI_MODEL` `OPENROUTER_API_KEY` `OPENROUTER_MODEL` | 제미니(기본 auto: Helium, pro: Carbon), OpenRouter 무료 모델 |
+| 알림 | `TELEGRAM_BOT_TOKEN` `TELEGRAM_CHAT_ID` `NTFY_URL` `PRICE_CHECK_HOURS` `KAKAO_CLIENT_SECRET` | 텔레그램·ntfy·카톡 알림, 가격 확인 주기 |
+| 카톡 챗봇 | `KAKAO_SKILL_SECRET` `KAKAO_DAILY_LIMIT` `ANTHROPIC_API_KEY` `ANTHROPIC_MODEL` `ANTHROPIC_EFFORT` `CLAUDE_MONTHLY_USD` | 카카오톡 채널 챗봇(스킬 서버)과 Claude 사용 한도 (선택) |
+| NAS·저장 | `NAS_ROOT` `NAS_SAVE_DIR` `PHOTO_ROOT` `OBSIDIAN_DIR` | compose의 `volumes`와 이름을 맞춰요 |
+| NAS 상태·위치 | `DSM_URL` `DSM_USER` `DSM_PASSWORD` `DSM_VERIFY_SSL` `TRACCAR_URL` `TRACCAR_USER` `TRACCAR_PASSWORD` `TRACCAR_TOKEN` | DSM 상태 조회, Traccar 위치 기록 |
+| 브라우저 | `MAX_BROWSER_PAGES` `BROWSER_PATH` `PAGE_TIMEOUT_MS` `USER_AGENT` | 기본 4탭, 내장 Chromium, 20초, Chrome/159 |
+| 댓글(기본 꺼짐) | `ENABLE_COMMENTS` `NAVER_COOKIES` `COMMENT_DAILY_LIMIT` `COMMENT_MIN_INTERVAL_SEC` | 승인 후 한 건씩 댓글 |
+| 터널 | `CLOUDFLARE_TUNNEL_TOKEN` | compose의 cloudflared(선택) |
 
 ## 개발
 

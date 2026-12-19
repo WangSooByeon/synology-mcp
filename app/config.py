@@ -42,7 +42,7 @@ class Settings:
         default_factory=lambda: os.environ.get(
             "USER_AGENT",
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-            "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            "(KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36",
         )
     )
 
@@ -86,7 +86,7 @@ class Settings:
     openrouter_model: str = field(default_factory=lambda: os.environ.get("OPENROUTER_MODEL", "free").strip())
     # ---- Gemini (두 번째 의견) ---- https://aistudio.google.com/apikey
     gemini_api_key: str = field(default_factory=lambda: os.environ.get("GEMINI_API_KEY", "").strip())
-    # auto = 그때그때 최신 flash 모델, pro = 최신 pro 모델, 또는 모델 이름 직접
+    # auto = 그때그때 최신 무료·빠른 모델(Gemini Helium → Hydrogen → Flash), pro = 가장 똑똑한 모델(Gemini Carbon), 또는 모델 이름 직접
     gemini_model: str = field(default_factory=lambda: os.environ.get("GEMINI_MODEL", "auto").strip())
     timezone: str = field(default_factory=lambda: os.environ.get("TZ", "Asia/Seoul"))
 
