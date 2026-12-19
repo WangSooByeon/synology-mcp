@@ -37,6 +37,7 @@ SECTIONS: dict[str, tuple[str, list[str]]] = {
                                     "(결제·예약 확정·글 올리기는 꼭 먼저 물어봐요)"]),
     "naver_login": ("📚 네이버 로그인으로 읽기", ["\"이 네이버 웹소설 회차 읽어줘 https://...\""]),
     "comments": ("💬 블로그 댓글 (승인 후 한 건씩)", ["\"이 글에 댓글 초안 써줘\" → 확인 후 \"좋아, 달아줘\""]),
+    "claude": ("🟠 카톡 챗봇에서 Claude", ["카톡 채널에서 물어보면 Claude가 답해요 (돈이 드는 기능, \"사용량\"으로 확인)"]),
     "admin": ("👑 가족 관리 (주인)", [
         "\"엄마 초대 링크 만들어줘\" / \"초대 목록 보여줘\"",
         "\"등록된 계정 보여줘\" / \"아빠한테 NAS 파일도 허용해줘\"",
@@ -55,7 +56,7 @@ def build(user, topic: str = "") -> str:
         words = {"research": "검색 후기 리서치 유튜브 블로그", "memory": "기억 메모", "price": "가격 최저가 추적 알림 쇼핑 카톡",
                  "nas_files": "파일 NAS", "notes": "노트 옵시디언 메모 기록", "nas_status": "상태 NAS", "photos": "사진", "location": "위치 여행 경로",
                  "gemini": "제미니", "openrouter": "AI 딥시크 비교", "browser": "브라우저 조작 사이트 예약 클릭", "naver_login": "웹소설 네이버", "comments": "댓글",
-                 "admin": "가족 초대 계정 관리 비밀번호"}
+                 "admin": "가족 초대 계정 관리 비밀번호", "claude": "클로드 Claude 챗봇 카톡"}
         hit = [p for p in perms if t in p or t in SECTIONS[p][0] or any(w in t or t in w for w in words.get(p, "").split())]
         if hit:
             perms = hit
@@ -75,6 +76,9 @@ def build(user, topic: str = "") -> str:
         out.append("- 카톡으로도 받기: \"카톡 알림 연결해줘\" → 나온 링크에서 카카오 로그인·동의 한 번이면 끝 "
                    "(끄기: \"카톡 알림 꺼줘\")")
         out.append("- 나에게 보내기: \"이 요약 카톡으로 보내줘\" (긴 글은 여러 개로 나눠 가요)")
+    if settings.kakao_skill_secret:
+        out.append("- 💬 카톡 챗봇: \"카톡 챗봇 연결해줘\" → 나온 코드를 카톡 채널에 \"연결 123456\"으로 보내면, "
+                   "그다음부터 카톡에서 바로 물어볼 수 있어요 (다른 가족은 내 대화를 못 봐요)")
     locked = [SECTIONS[p][0] for p in SECTIONS if p not in [q for q in SECTIONS if user.can(q)] and p != "admin"]
     if locked and not is_owner:
         out += ["", "## 🔒 주인에게 부탁하면 쓸 수 있는 기능", "- " + ", ".join(locked)]
