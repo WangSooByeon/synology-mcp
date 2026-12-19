@@ -173,12 +173,12 @@ CSS = """
 :root{--bg:#f4f5fb;--card:#fff;--ink:#1c1f2a;--muted:#6b7280;--line:#e5e7f0;--brand:#6b4fe0;--brand-d:#4b3bd6;--user:#6b4fe0;--bot:#fff;--ok:#15803d;--err:#b91c1c;--radius:18px}
 *{box-sizing:border-box}
 html,body{height:100%;margin:0}
-body{font-family:-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR",sans-serif;background:var(--bg);color:var(--ink);font-size:18px;line-height:1.6;-webkit-text-size-adjust:100%}
+body{font-family:-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR",sans-serif;background:var(--bg);color:var(--ink);font-size:15px;line-height:1.5;-webkit-text-size-adjust:100%}
 button{font:inherit;cursor:pointer}
 input,textarea{font:inherit;color:inherit}
 .muted{color:var(--muted)}
 .logo{width:96px;height:96px;border-radius:24px;box-shadow:0 8px 24px rgba(75,59,214,.25)}
-.logo-sm{width:42px;height:42px;border-radius:12px}
+.logo-sm{width:30px;height:30px;border-radius:12px}
 /* ---- 로그인 ---- */
 .login-wrap{min-height:100%;display:flex;align-items:center;justify-content:center;padding:24px 18px calc(24px + env(safe-area-inset-bottom))}
 .login-card{width:100%;max-width:420px;background:var(--card);border-radius:24px;padding:28px 24px 22px;box-shadow:0 10px 34px rgba(28,31,42,.10);text-align:center}
@@ -198,47 +198,47 @@ details.token-login input{margin-bottom:10px}
 details.token-login button{padding:12px;border:0;border-radius:12px;background:#eef0f6;font-weight:700;width:100%}
 /* ---- 채팅 ---- */
 .app{display:flex;flex-direction:column;height:100%;height:100dvh}
-.top{display:flex;align-items:center;gap:10px;padding:10px 12px;padding-top:calc(10px + env(safe-area-inset-top));background:var(--card);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
+.top{display:flex;align-items:center;gap:8px;padding:6px 10px;padding-top:calc(6px + env(safe-area-inset-top));background:var(--card);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
 .brand{display:flex;align-items:center;gap:9px;min-width:0;flex:1}
-.brand strong{display:block;font-size:20px;line-height:1.15}
-.who{font-size:13px;color:var(--muted);display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.brand strong{display:inline;font-size:16px;line-height:1.15}
+.who{font-size:12px;display:inline;margin-left:6px;color:var(--muted);display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .top-actions{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
-.ghost{border:1px solid var(--line);background:#fff;border-radius:12px;padding:8px 10px;font-size:14px;font-weight:700;color:#374151}
+.ghost{border:1px solid var(--line);background:#fff;border-radius:10px;padding:5px 8px;font-size:13px;font-weight:700;color:#374151}
 .ghost:active{background:#f1f2f8}
-.banner{background:#eef2ff;border-bottom:1px solid #dbe1ff;padding:10px 14px;font-size:15px;display:flex;gap:10px;align-items:center;justify-content:space-between}
+.banner{background:#eef2ff;border-bottom:1px solid #dbe1ff;padding:6px 10px;font-size:13px;display:flex;gap:10px;align-items:center;justify-content:space-between}
 .banner button{border:0;background:var(--brand);color:#fff;border-radius:11px;padding:9px 12px;font-weight:800;font-size:15px;white-space:nowrap}
 .banner .close{border:0;background:transparent;color:var(--muted);font-size:20px;padding:0 4px}
-.chat{flex:1;overflow-y:auto;padding:16px 12px 10px;-webkit-overflow-scrolling:touch}
-.messages{max-width:760px;margin:0 auto;display:flex;flex-direction:column;gap:12px}
+.chat{flex:1;overflow-y:auto;padding:10px 10px 6px;-webkit-overflow-scrolling:touch}
+.messages{max-width:760px;margin:0 auto;display:flex;flex-direction:column;gap:8px}
 .msg{display:flex;flex-direction:column;max-width:88%}
 .msg.user{align-self:flex-end;align-items:flex-end}
 .msg.bot{align-self:flex-start;align-items:flex-start}
-.bubble{padding:12px 15px;border-radius:20px;font-size:18px;word-break:break-word;white-space:normal;box-shadow:0 1px 2px rgba(0,0,0,.05)}
+.bubble{padding:9px 12px;border-radius:16px;font-size:15px;word-break:break-word;white-space:normal;box-shadow:0 1px 2px rgba(0,0,0,.05)}
 .msg.user .bubble{background:var(--user);color:#fff;border-bottom-right-radius:6px}
 .msg.bot .bubble{background:var(--bot);border:1px solid var(--line);border-bottom-left-radius:6px}
 .bubble a{color:var(--brand);word-break:break-all}
 .msg.user .bubble a{color:#fff;text-decoration:underline}
-.bubble code{background:#f0f1f6;padding:1px 5px;border-radius:5px;font-size:16px}
-.bubble pre{background:#0f172a;color:#e2e8f0;padding:10px 12px;border-radius:12px;overflow-x:auto;font-size:15px}
+.bubble code{background:#f0f1f6;padding:1px 5px;border-radius:5px;font-size:13px}
+.bubble pre{background:#0f172a;color:#e2e8f0;padding:10px 12px;border-radius:12px;overflow-x:auto;font-size:13px}
 .bubble p{margin:0 0 8px}.bubble p:last-child{margin-bottom:0}
 .tools{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}
 .tool{font-size:12.5px;background:#ece9ff;color:#4338ca;border-radius:999px;padding:3px 9px;font-weight:700}
 .meta{font-size:12px;color:var(--muted);margin-top:4px}
 .empty{max-width:560px;margin:8vh auto 0;text-align:center}
-.empty .hello{font-size:26px;font-weight:800;margin:0 0 4px}
+.empty .hello{font-size:20px;font-weight:800;margin:0 0 4px}
 .empty p{margin:4px 0}
 .typing .bubble{display:inline-flex;gap:5px;align-items:center}
 .dot{width:8px;height:8px;border-radius:50%;background:var(--brand);display:inline-block;animation:blink 1.2s infinite}
 .dot:nth-child(2){animation-delay:.2s}.dot:nth-child(3){animation-delay:.4s}
 @keyframes blink{0%,80%,100%{opacity:.25}40%{opacity:1}}
-.composer{background:var(--card);border-top:1px solid var(--line);padding:8px 10px calc(8px + env(safe-area-inset-bottom))}
-.quick{display:flex;gap:8px;overflow-x:auto;padding:2px 2px 8px;max-width:760px;margin:0 auto;-webkit-overflow-scrolling:touch}
-.quick button{flex:0 0 auto;border:1.5px solid #d9d3ff;background:#f7f5ff;color:#4338ca;border-radius:999px;padding:9px 14px;font-size:16px;font-weight:700;white-space:nowrap}
+.composer{background:var(--card);border-top:1px solid var(--line);padding:5px 8px calc(5px + env(safe-area-inset-bottom))}
+.quick{display:flex;gap:6px;overflow-x:auto;padding:1px 1px 5px;max-width:760px;margin:0 auto;-webkit-overflow-scrolling:touch}
+.quick button{flex:0 0 auto;border:1.5px solid #d9d3ff;background:#f7f5ff;color:#4338ca;border-radius:999px;padding:5px 10px;font-size:13px;font-weight:700;white-space:nowrap}
 .quick button:active{background:#ece7ff}
 .input-row{display:flex;gap:8px;align-items:flex-end;max-width:760px;margin:0 auto}
-#input{flex:1;min-height:52px;max-height:140px;resize:none;padding:13px 14px;border:2px solid var(--line);border-radius:16px;font-size:18px;line-height:1.45;background:#fafbff}
+#input{flex:1;min-height:40px;max-height:110px;resize:none;padding:9px 11px;border:2px solid var(--line);border-radius:14px;font-size:16px;line-height:1.4;background:#fafbff}
 #input:focus{outline:none;border-color:var(--brand);background:#fff}
-.send{border:0;border-radius:16px;background:var(--brand);color:#fff;font-weight:800;font-size:18px;padding:0 18px;height:52px;min-width:72px}
+.send{border:0;border-radius:14px;background:var(--brand);color:#fff;font-weight:800;font-size:15px;padding:0 14px;height:40px;min-width:60px}
 .send:disabled{opacity:.5}
 .err-bubble{background:#fef2f2;border:1px solid #fecaca;color:var(--err);border-radius:16px;padding:10px 14px;font-size:16px}
 @media (max-width:420px){.top-actions .label-long{display:none}}
@@ -322,7 +322,7 @@ APP_JS = r"""(function () {
   var input = $('input');
   var sendBtn = $('send-btn');
   var busy = false;
-  var QUICK = ['오늘 날씨 어때?', '최신 뉴스 찾아줘', '내가 저장한 기억 찾아줘', '오늘 할 일 도와줘'];
+  var QUICK = ['도움말', '오늘 날씨 어때?', '최신 뉴스 찾아줘', '내가 저장한 기억 찾아줘', '오늘 할 일 도와줘'];
 
   function scrollBottom() { chatEl.scrollTop = chatEl.scrollHeight; }
 
@@ -433,7 +433,7 @@ APP_JS = r"""(function () {
   });
   input.addEventListener('input', function () {
     input.style.height = 'auto';
-    input.style.height = Math.min(input.scrollHeight, 140) + 'px';
+    input.style.height = Math.min(input.scrollHeight, 110) + 'px';
   });
 
   var quickEl = $('quick');
@@ -446,6 +446,8 @@ APP_JS = r"""(function () {
     });
   }
 
+  var helpBtn = $('help-btn');
+  if (helpBtn) helpBtn.addEventListener('click', function () { send('도움말'); });
   var resetBtn = $('reset-btn');
   if (resetBtn) resetBtn.addEventListener('click', function () {
     if (busy) return;
@@ -606,6 +608,7 @@ def _app_html(u: users.User) -> str:
         '<strong>NAS AI</strong><span class="who">' + who + '</span></div></div>'
         '<div class="top-actions">'
         '<button id="install-btn" class="ghost" type="button" hidden>📲 홈 화면에 추가</button>'
+        '<button id="help-btn" class="ghost" type="button">❓ 도움말</button>'
         '<button id="reset-btn" class="ghost" type="button">🆕 새 대화</button>'
         '<button id="logout-btn" class="ghost" type="button">로그아웃</button>'
         '</div></header>'
