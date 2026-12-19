@@ -17,7 +17,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp_types import ToolAnnotations
 
 from . import extract, naver, websearch
-from . import admin, audit, backup, calendar_sync, comments, daum, datalab, docsearch, dsm, gemini, openrouter, research_watch, rss, runtime_config, shopping, geocode, memory, nasfiles, obsidian, photos, pricewatch, tavily, traccar, users, youtube
+from . import admin, audit, backup, calendar_sync, comments, daum, datalab, docsearch, dsm, gemini, nas_health, openrouter, photo_semantic, research_watch, rss, runtime_config, shopping, geocode, memory, nasfiles, obsidian, photos, pricewatch, tavily, traccar, users, youtube
 from . import research as rs
 from .config import settings
 from .text import truncate
@@ -860,6 +860,17 @@ async def nas_status() -> str:
         return f"❌ {e}"
     except Exception as e:  # noqa: BLE001
         return f"❌ DSM에 연결하지 못했어요 ({settings.dsm_url}): {e}"
+
+
+@needs("nas_status")
+async def nas_health_status() -> str:
+    """NAS 건강 상태와 현재 이상(디스크 SMART·온도·볼륨 용량)을 보여줍니다.
+    이상이 생기면 주기 점검이 알아서 알림을 보내고, 정상으로 돌아와도 알려 줍니다."""
+    try:
+        result = await nas_health.check_once()
+    except Exception as e:  # noqa: BLE001
+        return f"❌ NAS 건강 점검 실패: {e}\n\n" + nas_health.fmt()
+    return nas_health.fmt(result)
 
 
 # ---- 유튜브 -------------------------------------------------------------------
@@ -2179,7 +2190,8 @@ async def research_watch_remove(watch_id: int) -> str:
 @mcp.tool()
 @needs("nas_files")
 async def nas_doc_index(folder: str = "") -> str:
-    """NAS 공유 폴더의 문서(txt/md/csv/log/json/pdf)를 검색용으로 색인합니다. 바뀐 파일만 다시 색인합니다.
+    """NAS 공유 폴더의 문서(txt/md/csv/log/json/pdf)와 이미지 문서를 검색용으로 색인합니다.
+    스캔 PDF와 이미지 파일은 OCR로 읽습니다. 바뀐 파일만 다시 색인합니다.
 
     Args:
         folder: 색인할 폴더 (비우면 공유 폴더 전체)
@@ -2230,6 +2242,38 @@ async def calendar_upcoming(days: int = 7) -> str:
     return calendar_sync.fmt(events, f"다가오는 {days}일 일정")
 
 
+@mcp.tool()
+@needs("photos")
+async def photo_semantic_index(folder: str = "", max_photos: int = 50) -> str:
+    """사진을 말로 찾을 수 있게 색인합니다. 파일명·폴더·촬영일과 함께, GEMINI_API_KEY가 있으면
+    AI가 사진 내용을 설명해 색인합니다. 한 번에 max_photos장까지만 AI 설명을 만들고,
+    다시 부르면 이어서 색인합니다 (점진적·재개 가능).
+
+    Args:
+        folder: 색인할 사진 폴더 (비우면 전체)
+        max_photos: 이번에 AI 설명을 새로 만들 최대 장수 (기본 50)
+    """
+    try:
+        r = await photo_semantic.index_photos(folder, max(1, min(max_photos, 500)), user=users.me().name)
+    except Exception as e:  # noqa: BLE001
+        return f"❌ 사진 색인 실패: {e}"
+    return photo_semantic.fmt_index(r)
+
+
+@mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
+@needs("photos")
+async def photo_semantic_search(query: str, limit: int = 20) -> str:
+    """사진을 내용으로 찾습니다. 예: "바다에서 찍은 사진", "강아지 노을".
+    먼저 photo_semantic_index 로 색인이 돼 있어야 합니다.
+
+    Args:
+        query: 찾고 싶은 사진 설명
+        limit: 결과 수
+    """
+    results = await asyncio.to_thread(photo_semantic.search, query, max(1, min(limit, 50)))
+    return photo_semantic.fmt(results)
+
+
 # ---- 조건부 도구 등록 (키가 없으면 도구 목록에 나오지 않고, 런타임 설정을 넣으면 바로 켜짐) ----
 
 _CONDITIONAL_TOOLS: list[dict] = [
@@ -2242,6 +2286,8 @@ _CONDITIONAL_TOOLS: list[dict] = [
     {"fn": place_search, "annotations": None,
      "when": lambda: daum.configured(), "requires": "KAKAO_REST_KEY"},
     {"fn": nas_status, "annotations": ToolAnnotations(read_only_hint=True),
+     "when": lambda: dsm.configured(), "requires": "DSM_URL/DSM_USER/DSM_PASSWORD"},
+    {"fn": nas_health_status, "annotations": ToolAnnotations(read_only_hint=True),
      "when": lambda: dsm.configured(), "requires": "DSM_URL/DSM_USER/DSM_PASSWORD"},
     {"fn": nas_overview, "annotations": ToolAnnotations(read_only_hint=True),
      "when": lambda: dsm.configured(), "requires": "DSM_URL/DSM_USER/DSM_PASSWORD"},
@@ -2358,6 +2404,7 @@ def build_app():
         task = asyncio.create_task(pricewatch.loop())
         btask = asyncio.create_task(briefings.loop())
         wtask = asyncio.create_task(research_watch.loop())
+        htask = asyncio.create_task(nas_health.loop())
         try:
             async with orig(a) as state:
                 yield state
@@ -2365,6 +2412,7 @@ def build_app():
             task.cancel()
             btask.cancel()
             wtask.cancel()
+            htask.cancel()
             from . import webcontrol
 
             await webcontrol.close_all()

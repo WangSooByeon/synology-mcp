@@ -1,4 +1,9 @@
-"""NAS 문서 내용 검색: 공유 폴더의 txt/md/csv/log/json/pdf를 SQLite FTS5로 색인한다.
+"""NAS 문서 내용 검색: 공유 폴더의 txt/md/csv/log/json/pdf와 이미지 문서를 SQLite FTS5로 색인한다.
+
+스캔 PDF(글자 없는 페이지의 이미지)와 이미지 파일(jpg/png 등)은 tesseract OCR로 읽는다.
+OCR이 없으면(로컬 실행 등) 그 파일만 건너뛰고 사유를 표시한다. Docker 이미지에는
+tesseract + 한국어 데이터가 들어 있다. OCR_ENABLED=0 으로 끌 수 있고,
+OCR_LANG(기본 kor+eng), OCR_MAX_PAGES(기본 50)로 조절한다.
 
 파일 이름이 아니라 본문으로 찾는다. 색인은 공용 DB(db.conn())의
 doc_files(메타) + doc_chunks(FTS5, trigram 토크나이저로 한국어 부분일치)에 쌓인다.
@@ -11,6 +16,8 @@ from __future__ import annotations
 
 import io
 import os
+import shutil
+import subprocess
 import re
 import sqlite3
 import time
@@ -19,6 +26,9 @@ from pathlib import Path
 from . import db, nasfiles
 
 DOC_EXT = {".txt", ".md", ".csv", ".log", ".json", ".pdf"}
+IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff", ".bmp"}
+ALL_EXT = DOC_EXT | IMAGE_EXT
+OCR_MIN_PAGE_CHARS = 20  # PDF 페이지 글자가 이보다 적으면 스캔본으로 보고 OCR 시도
 MAX_FILE_BYTES = 20 * 1024 * 1024  # 파일 크기 상한
 MAX_TEXT_CHARS = 2_000_000  # 추출 텍스트 상한 (청크 수 폭주 방지)
 MAX_PDF_PAGES = 500
@@ -37,6 +47,9 @@ def _ensure_schema() -> sqlite3.Connection:
         "CREATE TABLE IF NOT EXISTS doc_files ("
         "path TEXT PRIMARY KEY, mtime REAL NOT NULL, size INTEGER NOT NULL, indexed_at REAL NOT NULL)"
     )
+    cols = [r[1] for r in c.execute("PRAGMA table_info(doc_files)").fetchall()]
+    if "kind" not in cols:  # text / ocr / pdf+ocr 출처 표시용
+        c.execute("ALTER TABLE doc_files ADD COLUMN kind TEXT NOT NULL DEFAULT 'text'")
     exists = c.execute("SELECT 1 FROM sqlite_master WHERE name='doc_chunks'").fetchone()
     if not exists:
         # trigram: 한국어 부분 검색이 잘 됨 (memory.py와 같은 방식). 없으면 unicode61로라도 만든다.
@@ -78,28 +91,101 @@ def _chunk_text(text: str, size: int = CHUNK_SIZE, overlap: int = CHUNK_OVERLAP)
     return chunks
 
 
-def _extract_text(p: Path, data: bytes) -> str:
-    if p.suffix.lower() == ".pdf":
-        try:
-            from pypdf import PdfReader
-        except ImportError as e:
-            raise _Skip("pypdf가 없어 PDF를 건너뜀") from e
-        try:
-            reader = PdfReader(io.BytesIO(data))
-            if reader.is_encrypted and not reader.decrypt(""):
-                raise _Skip("암호가 걸린 PDF")
-            parts = [(page.extract_text() or "") for page in reader.pages[:MAX_PDF_PAGES]]
-        except _Skip:
-            raise
-        except Exception as e:  # noqa: BLE001 - 깨진 PDF 하나가 전체 색인을 막으면 안 됨
-            raise _Skip(f"PDF 읽기 실패: {str(e)[:100]}") from e
-        return "\n".join(parts)
+def ocr_enabled() -> bool:
+    return os.environ.get("OCR_ENABLED", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def ocr_available() -> bool:
+    return ocr_enabled() and shutil.which("tesseract") is not None
+
+
+def _ocr_max_pages() -> int:
+    try:
+        return max(1, int(os.environ.get("OCR_MAX_PAGES", "50")))
+    except ValueError:
+        return 50
+
+
+def ocr_image(data: bytes) -> str:
+    """이미지 바이트를 tesseract로 OCR한다. 엔진이 없으면 _Skip."""
+    if not ocr_enabled():
+        raise _Skip("OCR 꺼짐(OCR_ENABLED=0)")
+    exe = shutil.which("tesseract")
+    if not exe:
+        raise _Skip("tesseract가 없어 OCR 건너뜀 (Docker 이미지로 다시 빌드하면 켜져요)")
+    lang = os.environ.get("OCR_LANG", "kor+eng").strip() or "kor+eng"
+    try:
+        r = subprocess.run(
+            [exe, "stdin", "stdout", "-l", lang, "--psm", "6"],
+            input=data, capture_output=True, timeout=120,
+        )
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise _Skip(f"OCR 실패: {e}") from e
+    if r.returncode != 0:
+        raise _Skip(f"OCR 실패: {r.stderr.decode('utf-8', 'replace')[:120]}")
+    return r.stdout.decode("utf-8", "replace")
+
+
+def _pdf_text_and_ocr(data: bytes) -> tuple[str, str]:
+    try:
+        from pypdf import PdfReader
+    except ImportError as e:
+        raise _Skip("pypdf가 없어 PDF를 건너뜀") from e
+    try:
+        reader = PdfReader(io.BytesIO(data))
+        if reader.is_encrypted and not reader.decrypt(""):
+            raise _Skip("암호가 걸린 PDF")
+        pages = reader.pages[:MAX_PDF_PAGES]
+        parts: list[str] = []
+        ocr_pages = 0
+        ocr_failed = ""
+        for page in pages:
+            text = page.extract_text() or ""
+            if len(text.strip()) < OCR_MIN_PAGE_CHARS and ocr_pages < _ocr_max_pages():
+                # 스캔본 페이지: 박힌 이미지를 꺼내 OCR
+                try:
+                    imgs = list(page.images)
+                except Exception:  # noqa: BLE001
+                    imgs = []
+                for img in imgs[:3]:
+                    try:
+                        got = ocr_image(img.data)
+                    except _Skip as e:
+                        ocr_failed = str(e)
+                        break
+                    if got.strip():
+                        text = (text + "\n" + got).strip()
+                        ocr_pages += 1
+            parts.append(text)
+    except _Skip:
+        raise
+    except Exception as e:  # noqa: BLE001 - 깨진 PDF 하나가 전체 색인을 막으면 안 됨
+        raise _Skip(f"PDF 읽기 실패: {str(e)[:100]}") from e
+    joined = "\n".join(parts)
+    if ocr_pages:
+        return joined, "pdf+ocr"
+    if len(joined.strip()) < OCR_MIN_PAGE_CHARS and ocr_failed:
+        raise _Skip(f"스캔 PDF인데 {ocr_failed}")
+    return joined, "text"
+
+
+def _extract(p: Path, data: bytes) -> tuple[str, str]:
+    """(본문, 종류 text/ocr/pdf+ocr)."""
+    ext = p.suffix.lower()
+    if ext == ".pdf":
+        return _pdf_text_and_ocr(data)
+    if ext in IMAGE_EXT:
+        return ocr_image(data), "ocr"
     for enc in ("utf-8", "cp949"):
         try:
-            return data.decode(enc)
+            return data.decode(enc), "text"
         except UnicodeDecodeError:
             continue
-    return data.decode("utf-8", "replace")
+    return data.decode("utf-8", "replace"), "text"
+
+
+def _extract_text(p: Path, data: bytes) -> str:
+    return _extract(p, data)[0]
 
 
 def _rel(p: Path, root: Path) -> str:
@@ -109,12 +195,12 @@ def _rel(p: Path, root: Path) -> str:
 def _candidates(base: Path, max_files: int) -> tuple[list[Path], bool]:
     """색인 대상 파일 목록과 상한 도달(truncated) 여부."""
     if base.is_file():
-        return ([base] if base.suffix.lower() in DOC_EXT else []), False
+        return ([base] if base.suffix.lower() in ALL_EXT else []), False
     out: list[Path] = []
     for dirpath, dirnames, filenames in os.walk(base):
         dirnames[:] = sorted(d for d in dirnames if d not in nasfiles.SKIP_DIRS and not d.startswith("@"))
         for name in sorted(filenames):
-            if Path(name).suffix.lower() not in DOC_EXT:
+            if Path(name).suffix.lower() not in ALL_EXT:
                 continue
             if len(out) >= max_files:
                 return out, True
@@ -182,7 +268,7 @@ def index_documents(folder: str = "", max_files: int = DEFAULT_MAX_FILES) -> dic
             continue
         try:
             data = p.read_bytes()
-            text = _extract_text(p, data)
+            text, kind = _extract(p, data)
         except _Skip as e:
             skip(rel, str(e))
             continue
@@ -197,10 +283,10 @@ def index_documents(folder: str = "", max_files: int = DEFAULT_MAX_FILES) -> dic
                 [(rel, str(i), chunk) for i, chunk in enumerate(chunks)],
             )
             tx.execute(
-                "INSERT INTO doc_files(path, mtime, size, indexed_at) VALUES (?,?,?,?) "
+                "INSERT INTO doc_files(path, mtime, size, indexed_at, kind) VALUES (?,?,?,?,?) "
                 "ON CONFLICT(path) DO UPDATE SET mtime=excluded.mtime, size=excluded.size, "
-                "indexed_at=excluded.indexed_at",
-                (rel, st.st_mtime, st.st_size, time.time()),
+                "indexed_at=excluded.indexed_at, kind=excluded.kind",
+                (rel, st.st_mtime, st.st_size, time.time(), kind),
             )
         counts["updated" if prev is not None else "indexed"] += 1
 
@@ -246,6 +332,8 @@ def search(query: str, limit: int = 10) -> list[dict]:
     out: list[dict] = []
     seen: set[tuple[str, int]] = set()
 
+    kinds = {r["path"]: r["kind"] for r in c.execute("SELECT path, kind FROM doc_files").fetchall()}
+
     def add(path: str, chunk_idx, text: str, snippet: str, score: float | None) -> None:
         key = (path, int(chunk_idx))
         if key in seen:
@@ -258,6 +346,7 @@ def search(query: str, limit: int = 10) -> list[dict]:
                 "text": text,
                 "snippet": " ".join((snippet or "").split()),
                 "score": score,
+                "kind": kinds.get(path, "text"),
             }
         )
 
@@ -305,7 +394,8 @@ def fmt(results: list[dict]) -> str:
         return "문서 검색 결과가 없어요. (색인이 안 됐으면 먼저 문서 색인을 실행하세요.)"
     lines = ["## NAS 문서 검색 결과", ""]
     for i, r in enumerate(results, 1):
-        lines.append(f"{i}. **{r['path']}** (청크 {r['chunk']})")
+        label = " · OCR" if "ocr" in str(r.get("kind") or "") else ""
+        lines.append(f"{i}. **{r['path']}** (청크 {r['chunk']}{label})")
         if r.get("snippet"):
             lines.append(f"   > {r['snippet']}")
     return "\n".join(lines)
