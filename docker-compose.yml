@@ -15,6 +15,10 @@ services:
       - "${MCP_BIND:-0.0.0.0}:8765:8000"
     cap_drop:
       - ALL
+    cap_add:  # entrypoint의 /data 소유권 정리와 권한 강하에만 사용
+      - CHOWN
+      - SETUID
+      - SETGID
     security_opt:
       - no-new-privileges:true
     env_file: .env
