@@ -350,6 +350,26 @@ ADMIN_API_TOKEN: "아무도 모를 긴 문자열"
 - 저장 파일(`runtime_config.json`)은 컨테이너의 `/data`에 있으니 재시작해도 유지돼요. 응답에는 비밀 값이 절대 평문으로 나가지 않고 `••••` + 마지막 4자리만 나가요.
 - 화면(피클 미니앱)은 `fetch(주소 + '/api/admin/status', {headers: {'Authorization': 'Bearer ' + 토큰}})` 처럼 부르면 돼요. CORS는 `ADMIN_CORS_ORIGINS`로 제한할 수 있어요.
 
+### 5-8-3. 가족용 PWA 웹 채팅 앱 (`/chat`) — 폰 홈 화면에 추가해서 쓰기
+가족이 각자 계정으로 AI와 대화할 수 있는 모바일 웹앱이에요. 브라우저에서 `https://<내 주소>/chat` 을 열고, 폰 메뉴의 **‘홈 화면에 추가’**를 누르면 앱처럼(전체 화면) 열려요. (안드로이드 Chrome·아이폰 Safari 모두 지원, 서비스워커로 설치 조건 충족)
+
+- **로그인**: `/notes` 와 같은 가족 계정 체계를 써요. 주인은 `OWNER_ID`/`OWNER_PASSWORD`, 가족은 주인에게 받은 아이디·비밀번호(또는 접속 토큰, `ADMIN_API_TOKEN` 은 주인으로 로그인). 로그인하면 `HttpOnly` 쿠키(`chat_session`, 30일)로 세션을 유지해요.
+- **권한 격리**: 채팅은 **항상 로그인한 사람 자신의 권한**으로 `app/agent.py` 가 답해요(무료 모델 Gemini 우선 → OpenRouter 폴백, MCP 도구 자동 호출). 일반 가족 계정에는 주인 권한이나 `ADMIN_API_TOKEN` 이 어떤 응답에도 나가지 않아요. 대화 기록은 사람마다 `web:<아이디>` 세션으로 따로 저장돼요.
+- **화면**: 큰 글씨 한국어 모바일 UI, 빠른 질문 버튼 4개, 답에 쓰인 도구 배지, 대화 초기화(🆕 새 대화), 로그아웃, ‘홈 화면에 추가’ 안내 배너.
+
+| 메서드·경로 | 하는 일 |
+|---|---|
+| `GET /chat` | 채팅 페이지 (로그인 전에는 로그인 화면) |
+| `GET /chat/manifest.json` | PWA 매니페스트 (`name`/`short_name`: `NAS AI`, `start_url`: `/chat`, `display`: `standalone`) |
+| `GET /chat/icon.svg` | AI 로봇 아이콘 (매니페스트·apple-touch-icon) |
+| `GET /chat/style.css` · `/chat/app.js` · `/chat/sw.js` | 화면 자산과 서비스워커 |
+| `POST /api/chat/login` | `{"username": "엄마", "password": "..."}` 또는 `{"token": "..."}` → 세션 쿠키 발급, `{ok, user: {name, role, perms}}` |
+| `GET /api/chat/me` | 지금 로그인한 사람 정보 (미로그인 401) |
+| `POST /api/chat/logout` | 로그아웃 (세션·쿠키 삭제) |
+| `GET /api/chat/history` | 내 최근 대화(화면 복원용) |
+| `POST /api/chat/message` | `{"message": "..."}` → `{ok, reply, model, engine, tools_used, elapsed_ms, session_id}`. `{"reset": true}` 또는 `message: "/초기화"` 면 초기화 |
+| `DELETE /api/chat/message` | 내 대화 기록 초기화 |
+
 ### 5-8. 네이버 블로그 댓글 (선택, 신중하게)
 자동으로 여러 곳에 다는 기능은 **일부러 없습니다**. 네이버는 반복·대량 댓글을 스팸으로 보고 계정을 제한할 수 있어요. 대신 이렇게 동작합니다.
 1. Claude가 글을 읽고 댓글 초안을 써서 보여줌 (`comment_preview`)

@@ -2016,6 +2016,9 @@ def _on_runtime_config_change() -> None:
 
 runtime_config.add_listener(_on_runtime_config_change)
 admin.register(mcp)
+from . import chat_web  # noqa: E402
+
+chat_web.register(mcp)  # /chat 가족용 PWA 웹 채팅 (자체 로그인 쿠키 인증)
 sync_tool_registration()
 
 
