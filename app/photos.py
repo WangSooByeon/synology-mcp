@@ -1,4 +1,4 @@
-"""NAS 사진 정리: 날짜별 폴더 정리, 날짜형 이름 바꾸기, 중복 찾기.
+"""NAS 사진 정리: 날짜별 폴더 정리, 날짜형 이름 바꾸기, 중복·유사 사진 찾기.
 
 안전 원칙
 - 항상 '계획(미리보기)'을 먼저 만들고, 사용자가 승인한 계획 번호로만 실행한다.
@@ -16,6 +16,7 @@ import os
 import re
 import secrets
 import shutil
+import threading
 import time
 from collections import defaultdict
 from pathlib import Path
@@ -29,6 +30,9 @@ MEDIA_EXT = PHOTO_EXT | VIDEO_EXT
 SKIP_DIRS = {"@eaDir", "#recycle", "#snapshot", "@tmp", "@sharebin", ".git"}
 DUP_DIR = "_중복확인"
 MAX_FILES = 200_000
+# 유사 사진 탐지는 사진을 하나하나 열어봐야 해서 상한을 더 낮게 잡는다.
+MAX_SIMILAR_FILES = 20_000
+SIMILAR_THRESHOLD = 6  # dhash 해밍 거리 기본 임계값 (64비트 중 6비트 이하 차이)
 
 _NAME_DATE = [
     re.compile(r"(?<!\d)(20\d{2}|19\d{2})[-_.]?(0[1-9]|1[0-2])[-_.]?(0[1-9]|[12]\d|3[01])[ _T-]?([01]\d|2[0-3])[-_.:]?([0-5]\d)[-_.:]?([0-5]\d)"),
@@ -72,19 +76,32 @@ def _plans_dir() -> Path:
 
 # ---- 날짜 알아내기 -------------------------------------------------------------
 
+_heif_registered = False
+
+
+def _register_heif() -> bool:
+    """pillow-heif opener를 한 번만 등록한다. 패키지가 없으면 False."""
+    global _heif_registered
+    if _heif_registered:
+        return True
+    try:
+        import pillow_heif
+
+        pillow_heif.register_heif_opener()
+    except ImportError:
+        return False
+    _heif_registered = True
+    return True
+
+
 def _exif_date(p: Path) -> dt.datetime | None:
     if p.suffix.lower() not in PHOTO_EXT:
         return None
     try:
         from PIL import Image
 
-        if p.suffix.lower() in (".heic", ".heif"):
-            try:
-                import pillow_heif
-
-                pillow_heif.register_heif_opener()
-            except ImportError:
-                return None
+        if p.suffix.lower() in (".heic", ".heif") and not _register_heif():
+            return None
         with Image.open(p) as im:
             ex = im.getexif()
             raw = ex.get_ifd(0x8769).get(36867) or ex.get_ifd(0x8769).get(36868) or ex.get(306)
@@ -183,16 +200,167 @@ def _hash(p: Path) -> str:
     return h.hexdigest()
 
 
-def plan_duplicates(folder: str = "", creator: str | None = None) -> dict:
-    """내용이 완전히 같은 파일을 찾아, 하나만 남기고 나머지를 _중복확인 폴더로 옮기는 계획을 만든다."""
+# ---- 유사 사진 (perceptual hash) ----------------------------------------------
+#
+# dhash: 사진을 그레이스케일 9x8로 줄인 뒤 가로 인접 픽셀의 밝기 비교를 64비트로
+# 만든다. 크기·압축·밝기가 조금 달라도 같은 사진이면 해시가 거의 같아진다.
+# 단, 색상·절대 밝기는 보지 않으므로 단색에 가까운 사진끼리는 오탐이 있을 수 있다.
+# 그래서 유사 묶음도 삭제가 아니라 이동 계획으로만 제안하고, 승인은 사용자가 한다.
+
+# (경로, 크기, 수정시각) -> (해시, (가로, 세로)) 또는 None(열기 실패)
+_dhash_cache: dict[tuple[str, int, int], tuple[int, tuple[int, int]] | None] = {}
+_dhash_cache_lock = threading.Lock()
+
+
+def _dhash_info(p: Path) -> tuple[int, tuple[int, int]] | None:
+    """dhash(64비트)와 EXIF 회전 반영 후 해상도를 구한다. 열 수 없으면 None."""
+    if p.suffix.lower() not in PHOTO_EXT:
+        return None
+    try:
+        st = p.stat()
+    except OSError:
+        return None
+    key = (str(p), st.st_size, st.st_mtime_ns)
+    with _dhash_cache_lock:
+        if key in _dhash_cache:
+            return _dhash_cache[key]
+    result: tuple[int, tuple[int, int]] | None = None
+    try:
+        if p.suffix.lower() in (".heic", ".heif") and not _register_heif():
+            raise PhotoError("pillow-heif 없음")
+        from PIL import Image, ImageOps
+
+        with Image.open(p) as im:
+            oriented = ImageOps.exif_transpose(im)
+            try:
+                small = oriented.convert("L").resize((9, 8), Image.Resampling.LANCZOS)
+                px = small.tobytes()  # 모드 "L"이라 픽셀당 1바이트
+                dims = oriented.size
+            finally:
+                if oriented is not im:
+                    oriented.close()
+        bits = 0
+        for row in range(8):
+            base = row * 9
+            for col in range(8):
+                bits = (bits << 1) | (1 if px[base + col] > px[base + col + 1] else 0)
+        result = (bits, dims)
+    except Exception:  # noqa: BLE001 - 깨진 파일·미지원 RAW 등은 유사 탐지에서만 제외
+        result = None
+    with _dhash_cache_lock:
+        if len(_dhash_cache) >= MAX_SIMILAR_FILES:
+            _dhash_cache.clear()
+        _dhash_cache[key] = result
+    return result
+
+
+def perceptual_hash(p: Path) -> int | None:
+    """사진의 dhash(64비트). EXIF 회전을 반영하고, 열기 실패 시 None."""
+    info = _dhash_info(p)
+    return info[0] if info else None
+
+
+def hamming_distance(a: int, b: int) -> int:
+    """두 해시가 몇 비트 다른지."""
+    return (a ^ b).bit_count()
+
+
+def _similar_groups(
+    reps: list[Path], threshold: int
+) -> tuple[list[list[Path]], dict[Path, tuple[int, tuple[int, int]]]]:
+    """대표 파일들 중 해밍 거리가 threshold 이하인 것끼리 묶는다.
+
+    전수 비교(O(n^2)) 대신 밴딩을 쓴다: 64비트를 threshold+1개 구간으로 나누면
+    거리 threshold 이하인 두 해시는 최소 한 구간이 완전히 같으므로(비둘기집 원리),
+    구간이 같은 후보 쌍만 비교하면 된다.
+    """
+    info: dict[Path, tuple[int, tuple[int, int]]] = {}
+    for p in reps:
+        got = _dhash_info(p)
+        if got is not None:
+            info[p] = got
+    paths = [p for p in reps if p in info]
+    parent = list(range(len(paths)))
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    def union(i: int, j: int) -> None:
+        ri, rj = find(i), find(j)
+        if ri != rj:
+            parent[rj] = ri
+
+    by_hash: dict[int, list[int]] = defaultdict(list)
+    for i, p in enumerate(paths):
+        by_hash[info[p][0]].append(i)
+    for idxs in by_hash.values():
+        for i in idxs[1:]:
+            union(idxs[0], i)
+
+    unique = list(by_hash)  # 서로 다른 해시값들만 후보 비교
+    bands = threshold + 1
+    bounds = [(64 * b) // bands for b in range(bands + 1)]
+    buckets: dict[tuple[int, int], list[int]] = defaultdict(list)
+    for ui, h in enumerate(unique):
+        for b in range(bands):
+            lo, width = bounds[b], bounds[b + 1] - bounds[b]
+            buckets[(b, (h >> lo) & ((1 << width) - 1))].append(ui)
+    seen: set[tuple[int, int]] = set()
+    for bucket in buckets.values():
+        for x in range(len(bucket)):
+            for y in range(x + 1, len(bucket)):
+                pair = (bucket[x], bucket[y])
+                if pair in seen:
+                    continue
+                seen.add(pair)
+                if hamming_distance(unique[pair[0]], unique[pair[1]]) <= threshold:
+                    union(by_hash[unique[pair[0]]][0], by_hash[unique[pair[1]]][0])
+
+    grouped: dict[int, list[Path]] = defaultdict(list)
+    for i, p in enumerate(paths):
+        grouped[find(i)].append(p)
+    return [g for g in grouped.values() if len(g) > 1], info
+
+
+def _copy_name_penalty(p: Path) -> bool:
+    return bool(re.search(r"\(\d+\)|copy|복사본|_\d$", p.stem, re.I))
+
+
+def plan_duplicates(
+    folder: str = "",
+    creator: str | None = None,
+    *,
+    similar: bool = False,
+    similar_threshold: int = SIMILAR_THRESHOLD,
+) -> dict:
+    """중복 파일을 찾아 하나만 남기고 나머지를 _중복확인 폴더로 옮기는 계획을 만든다.
+
+    기본은 내용이 완전히 같은 파일만 찾는다. similar=True 면 dhash 해밍 거리가
+    similar_threshold 이하인 유사 사진(리사이즈·재압축본 등)도 묶어서 제안한다.
+    유사 묶음에서는 해상도가 가장 높고(같으면 파일이 큰) 것을 남긴다.
+    어느 경우든 지우지 않고 이동 계획만 만들며, 실행/되돌리기는 기존과 같다.
+    """
+    if similar and (
+        isinstance(similar_threshold, bool)
+        or not isinstance(similar_threshold, int)
+        or not 0 <= similar_threshold <= 16
+    ):
+        raise PhotoError("similar_threshold 는 0~16 사이 정수여야 해요.")
     files = scan(folder, True)
+    if similar and sum(1 for p in files if p.suffix.lower() in PHOTO_EXT) > MAX_SIMILAR_FILES:
+        raise PhotoError(
+            f"유사 사진 탐지는 사진 {MAX_SIMILAR_FILES:,}개까지만 할 수 있어요. 하위 폴더를 지정해 주세요."
+        )
     by_size: dict[int, list[Path]] = defaultdict(list)
     for p in files:
         try:
             by_size[p.stat().st_size].append(p)
         except OSError:
             continue
-    groups = []
+    exact_groups: list[list[Path]] = []
     for size, ps in by_size.items():
         if len(ps) < 2 or size == 0:
             continue
@@ -202,19 +370,69 @@ def plan_duplicates(folder: str = "", creator: str | None = None) -> dict:
                 by_hash[_hash(p)].append(p)
             except OSError:
                 continue
-        groups += [g for g in by_hash.values() if len(g) > 1]
+        exact_groups += [g for g in by_hash.values() if len(g) > 1]
+    for g in exact_groups:
+        # 남길 파일: 경로가 가장 짧고(정리된 곳일 가능성) 이름에 (1), copy 등이 없는 것
+        g.sort(key=lambda p: (_copy_name_penalty(p), len(str(p)), str(p)))
+
+    similar_groups: list[list[Path]] = []
+    hash_info: dict[Path, tuple[int, tuple[int, int]]] = {}
+    final_keep: dict[Path, Path] = {}  # 대표 파일 -> 최종적으로 남길 파일
+    if similar:
+        # 완전일치 사본은 이미 이동 대상이므로, 유사 탐지는 대표(남길 파일+단독 파일)끼리만 한다.
+        exact_members = {p for g in exact_groups for p in g}
+        reps = [g[0] for g in exact_groups] + [p for p in files if p not in exact_members]
+        similar_groups, hash_info = _similar_groups(reps, similar_threshold)
+        for g in similar_groups:
+            def keep_key(p: Path) -> tuple:
+                w, h = hash_info[p][1]
+                try:
+                    size = p.stat().st_size
+                except OSError:
+                    size = 0
+                return (-(w * h), -size, _copy_name_penalty(p), len(str(p)), str(p))
+
+            g.sort(key=keep_key)
+            for p in g:
+                final_keep[p] = g[0]
+
     base = root()
     moves, taken, wasted = [], set(), 0
-    for g in groups:
-        # 남길 파일: 경로가 가장 짧고(정리된 곳일 가능성) 이름에 (1), copy 등이 없는 것
-        g.sort(key=lambda p: (bool(re.search(r"\(\d+\)|copy|복사본|_\d$", p.stem, re.I)), len(str(p)), str(p)))
+
+    def add_move(p: Path, keep: Path, match: str, distance: int | None = None) -> None:
+        nonlocal wasted
+        dest = _unique((base / DUP_DIR / p.relative_to(base)).resolve(), taken)
+        move = {"src": rel(p), "dst": rel(dest), "keep": rel(keep), "match": match}
+        if distance is not None:
+            move["distance"] = distance
+        moves.append(move)
+        try:
+            wasted += p.stat().st_size
+        except OSError:
+            pass
+
+    for g in exact_groups:
+        # 대표가 유사 묶음에서 밀려났으면, 그 사본들의 '남김'도 최종 남길 파일로 가리킨다.
+        keep = final_keep.get(g[0], g[0])
+        for p in g[1:]:
+            add_move(p, keep, "exact")
+    for g in similar_groups:
         keep = g[0]
         for p in g[1:]:
-            dest = _unique((base / DUP_DIR / p.relative_to(base)).resolve(), taken)
-            moves.append({"src": rel(p), "dst": rel(dest), "keep": rel(keep)})
-            wasted += p.stat().st_size
-    return _store("duplicates", moves, {"scanned": len(files), "groups": len(groups), "wasted_bytes": wasted, "folder": folder or "/"},
-                  creator=creator)
+            add_move(p, keep, "similar", hamming_distance(hash_info[p][0], hash_info[keep][0]))
+
+    info = {
+        "scanned": len(files),
+        "groups": len(exact_groups) + len(similar_groups),
+        "exact_groups": len(exact_groups),
+        "similar_groups": len(similar_groups),
+        "wasted_bytes": wasted,
+        "folder": folder or "/",
+    }
+    if similar:
+        info["similar_threshold"] = similar_threshold
+        info["hashed"] = len(hash_info)
+    return _store("duplicates", moves, info, creator=creator)
 
 
 def _actor(actor: str | None) -> str:
@@ -349,13 +567,27 @@ def _human(n: float) -> str:
 def fmt_plan(plan: dict, sample: int = 25) -> str:
     info, moves = plan["info"], plan["moves"]
     if plan["kind"] == "duplicates":
+        exact_n = info.get("exact_groups", info["groups"])
+        similar_n = info.get("similar_groups", 0)
+        similar_part = f", 비슷한 사진 묶음 {similar_n}개" if similar_n else ""
         head = (
             f"중복 찾기 계획 #{plan['id']} (아직 아무것도 안 바뀜)\n"
-            f"- {info['scanned']:,}개 확인 → 똑같은 파일 묶음 {info['groups']}개, 옮길 사본 {len(moves)}개 "
+            f"- {info['scanned']:,}개 확인 → 똑같은 파일 묶음 {exact_n}개{similar_part}, 옮길 사본 {len(moves)}개 "
             f"(공간 {_human(info['wasted_bytes'])})\n"
             f"- 사본은 지우지 않고 /{DUP_DIR} 폴더로 옮깁니다. 확인 후 File Station에서 직접 지우세요."
         )
-        lines = [f"  {m['src']}  (남김: {m['keep']})" for m in moves[:sample]]
+        if similar_n:
+            head += (
+                "\n- [유사] 묶음은 크기·압축만 다른 같은 사진일 수 있지만 다른 사진이 섞일 수도 있어요. "
+                "승인 전에 꼭 눈으로 확인하세요. 남길 파일은 해상도가 가장 높은 쪽입니다."
+            )
+        lines = []
+        for m in moves[:sample]:
+            if m.get("match") == "similar":
+                dist = f", 해시 거리 {m['distance']}" if "distance" in m else ""
+                lines.append(f"  [유사] {m['src']}  (남김: {m['keep']}{dist})")
+            else:
+                lines.append(f"  [완전일치] {m['src']}  (남김: {m['keep']})")
     else:
         ds = info.get("date_sources", {})
         head = (

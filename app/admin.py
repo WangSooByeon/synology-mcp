@@ -7,6 +7,7 @@
 - GET  /api/admin/users  : 권한 목록(PERMS)·기본 권한·저장된 사용자 목록 (token·password_hash 는 절대 안 보냄)
 - POST /api/admin/users  : 사용자 생성/수정(권한·활성·비밀번호·위치 기기). 'owner' 는 만들거나 바꿀 수 없음
 - DELETE /api/admin/users/{name} (또는 POST /api/admin/users/delete {"name": ...}) : 사용자 삭제. 'owner' 는 삭제 불가
+- GET  /api/admin/audit  : 감사 로그·사용량 집계 (?days=7&user=&tool=&limit=100)
 - POST /api/admin/chat   : 웹/미니앱 AI 채팅. {"message": "...", "session_id": "miniapp", "reset": false}
 - DELETE /api/admin/chat : 세션 대화 기록 초기화 (?session_id=... 또는 {"session_id": "..."})
 
@@ -28,7 +29,7 @@ from typing import Any
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
-from . import agent, datalab, daum, db, dsm, gemini, naver, openrouter, runtime_config, tavily, users
+from . import agent, audit, datalab, daum, db, dsm, gemini, naver, openrouter, runtime_config, tavily, users
 from .config import settings
 from .ratelimit import LoginLimiter, client_ip
 
@@ -803,6 +804,24 @@ async def chat_endpoint(request: Request) -> Response:
     )
 
 
+
+async def audit_endpoint(request: Request) -> Response:
+    if request.method == "OPTIONS":
+        return _preflight(request)
+    ok, err = _check_auth(request)
+    if not ok:
+        return err  # type: ignore[return-value]
+    q = request.query_params
+    def _int(name: str, default: int) -> int:
+        try:
+            return int(q.get(name, default))
+        except (TypeError, ValueError):
+            return default
+    data = await asyncio.to_thread(
+        audit.query, _int("days", 7), q.get("user", ""), q.get("tool", ""), _int("limit", 100))
+    return _json({"ok": True, "audit": data}, 200, request)
+
+
 # ---- 라우트 등록 ---------------------------------------------------------------
 
 
@@ -815,3 +834,4 @@ def register(mcp) -> None:
     mcp.custom_route("/api/admin/users/delete", methods=["POST", "OPTIONS"])(user_delete_post_endpoint)
     mcp.custom_route("/api/admin/users/{name}", methods=["DELETE", "OPTIONS"])(user_delete_endpoint)
     mcp.custom_route("/api/admin/chat", methods=["POST", "DELETE", "OPTIONS"])(chat_endpoint)
+    mcp.custom_route("/api/admin/audit", methods=["GET", "OPTIONS"])(audit_endpoint)

@@ -39,6 +39,9 @@ FIELDS: dict[str, tuple[str, bool, Any, str]] = {
     "traccar_user": ("TRACCAR_USER", False, "", "Traccar 계정"),
     "traccar_password": ("TRACCAR_PASSWORD", True, "", "Traccar 비밀번호"),
     "traccar_token": ("TRACCAR_TOKEN", True, "", "Traccar 토큰"),
+    "caldav_url": ("CALDAV_URL", False, "", "CalDAV 캘린더 컬렉션 주소"),
+    "caldav_user": ("CALDAV_USER", False, "", "CalDAV 계정"),
+    "caldav_password": ("CALDAV_PASSWORD", True, "", "CalDAV 비밀번호"),
 }
 
 _lock = threading.Lock()
@@ -106,7 +109,7 @@ def _coerce(attr: str, value: Any) -> Any:
     s = str(value).strip()
     if len(s) > 4000:
         raise ValueError(f"{attr} 값이 너무 길어요.")
-    if attr in ("dsm_url", "traccar_url") and s and not s.startswith(("http://", "https://")):
+    if attr in ("dsm_url", "traccar_url", "caldav_url") and s and not s.startswith(("http://", "https://")):
         raise ValueError(f"{attr} 은 http:// 또는 https:// 로 시작해야 해요.")
     return s
 

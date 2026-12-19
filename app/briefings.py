@@ -265,6 +265,28 @@ def today_file(kind: str, today: dt.date, chars: int = 2500) -> str:
     return ""
 
 
+
+async def collect_personal() -> str:
+    """아침 브리핑용 개인 자료: 오늘 캘린더 일정 + RSS 구독 최신 글 (설정 없으면 빈 문자열)."""
+    parts: list[str] = []
+    try:
+        from . import calendar_sync
+
+        if calendar_sync.configured():
+            events = await calendar_sync.today()
+            parts.append("[오늘 일정]\n" + calendar_sync.fmt(events, "오늘 일정"))
+    except Exception as e:  # noqa: BLE001
+        log.info("캘린더 자료 실패: %s", e)
+    try:
+        from . import rss
+
+        feeds = rss.list_feeds("owner")
+        if feeds:
+            parts.append("[RSS 구독 최신 글]\n" + await rss.digest("owner", per_feed=2))
+    except Exception as e:  # noqa: BLE001
+        log.info("RSS 자료 실패: %s", e)
+    return "\n\n".join(parts)
+
 # ---- 글쓰기 (Gemini → OpenRouter) --------------------------------------------------
 
 
@@ -339,6 +361,7 @@ async def run_briefing(job: Job, send: bool = True) -> str:
             return f"휴장일이라 건너뜀 (마지막 거래 {traded})"
 
     market, news = await asyncio.gather(collect_market(job.data), collect_news(job.news))
+    personal = await collect_personal() if job.kind == "아침브리핑" else ""
     prev = previous(job.kind, day)
     extra = ""
     if job.kind == "증시브리핑":
@@ -351,6 +374,7 @@ async def run_briefing(job: Job, send: bool = True) -> str:
         f"[담을 내용]\n{job.guide}\n\n"
         f"[자료: 네이버 증시 API]\n{market or '(없음)'}\n\n"
         f"[자료: 최신 뉴스 검색]\n{news or '(없음: 구글 검색으로 찾으세요)'}\n\n"
+        + (f"[개인 자료: 일정·RSS]\n{personal}\n\n" if personal else "")
         + (f"[참고: 관련 브리핑]\n{extra}\n\n" if extra else "")
         + (f"[지난 브리핑 — 반복 금지, 개선점 반영, '확인 불가'였던 항목은 다시 찾기]\n{prev}\n" if prev else "")
     )
@@ -362,7 +386,7 @@ async def run_briefing(job: Job, send: bool = True) -> str:
     rest = rest.strip() if title == first.strip() else body
     path = ""
     try:
-        path = _save(job.kind, day, title, rest, improve, model, f"{market}\n\n{news}")
+        path = _save(job.kind, day, title, rest, improve, model, f"{market}\n\n{news}\n\n{personal}")
     except Exception as e:  # noqa: BLE001
         log.warning("브리핑 NAS 저장 실패: %s", e)
     if send:
