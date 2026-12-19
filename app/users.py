@@ -231,6 +231,26 @@ def all_users() -> list[User]:
     return [u for u in _load().values() if u.active]
 
 
+def all_records() -> list[User]:
+    """저장된 사용자 전부 (삭제해서 비활성된 기록도 포함). 관리 화면용."""
+    return list(_load().values())
+
+
+def reactivate(name: str) -> User:
+    """삭제(비활성)된 사용자를 다시 켠다. 새 접속 토큰을 발급하고 기존 비밀번호는 그대로 둔다."""
+    with _lock:
+        users = _load()
+        u = users.get(name)
+        if not u:
+            raise ValueError("그 사용자가 없어요.")
+        if u.active:
+            return u
+        u.active = True
+        u.token = secrets.token_urlsafe(24)
+        _save(users)
+        return u
+
+
 def get(name: str) -> User | None:
     if name == OWNER:
         return owner()
