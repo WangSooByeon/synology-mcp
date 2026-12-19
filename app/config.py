@@ -98,6 +98,12 @@ class Settings:
         default_factory=lambda: os.environ.get("DSM_VERIFY_SSL", "false").lower() in ("1", "true", "yes")
     )
 
+    # ---- 관리 HTTP API (/api/admin/...): 피클 미니앱 대시보드용 ----
+    # 비워 두면 관리 API가 꺼져요 (503). Authorization: Bearer <이 값> 으로만 호출할 수 있어요.
+    admin_api_token: str = field(default_factory=lambda: os.environ.get("ADMIN_API_TOKEN", "").strip())
+    # 피클 미니앱처럼 다른 주소에서 브라우저로 부를 때 허용할 Origin. 쉼표로 여러 개, "*"는 전부 허용.
+    admin_cors_origins: str = field(default_factory=lambda: os.environ.get("ADMIN_CORS_ORIGINS", "*").strip() or "*")
+
     @property
     def has_naver_api(self) -> bool:
         return self.has_naver_hub or self.has_naver_devcenter

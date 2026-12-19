@@ -14,9 +14,10 @@ Claude나 Gemini가 **네이버 블로그·쇼핑·웹을 직접 검색하고 �
 | | `web_search` | 일반 웹 검색 (Tavily → 다음 → DuckDuckGo). 네이버 화면 검색이 막히면 Tavily로 네이버 블로그·카페·뉴스를 대신 찾음 |
 | | `read_page` | 페이지 본문만 깔끔하게 추출 (네이버 블로그 iframe 처리, 필요하면 헤드리스 브라우저, 주인은 네이버 로그인으로 웹소설·카페도) |
 | | `browser_open` / `browser_act` / `browser_close` | NAS 안 브라우저를 직접 조작 (검색창 입력, 버튼·탭 누르기, 옵션 고르기). 화면 대신 '누를 수 있는 것 [번호] + 페이지 글'을 글자로 돌려줌. 주인 전용(권한 `browser`) |
-| 다른 AI | `ask_openrouter` | OpenRouter로 DeepSeek·Qwen·Llama 등 다른 AI(기본 무료 모델 자동)에게 물어보고 비교 (주인 키, 기본 주인만) |
+| 쇼핑 트렌드 | `naver_shopping_trend` | 네이버 데이터랩 쇼핑인사이트로 분야별·키워드별·기기/성별/연령별 검색 클릭 추이를 깔끔히 요약 (스마트스토어 사입 상품 리서치용). `NAVER_CLIENT_ID`/`NAVER_CLIENT_SECRET`(데이터랩 API를 켠 키) 필요 |
+| 다른 AI | `ask_openrouter` | OpenRouter로 DeepSeek·Qwen·Llama 등 다른 AI(기본 무료 모델 자동, 모두 바쁘면 `openrouter/free` 자동 라우터)에게 물어보고 비교 (주인 키, 기본 주인만) |
 | AI 비교 | `compare_ai` | 같은 질문을 서로 다른 회사 AI 여러 곳(기본 무료 모델 3곳)에 동시에 따로 물어 나란히 보여 주고, Claude가 공통점·차이점 정리 (OpenRouter 권한) |
-| 제미니 | `ask_gemini` | Claude가 Google Gemini에게(최신 모델 자동 선택: Helium → Flash, pro는 Carbon) 두 번째 의견을 물어보고(구글 검색 출처 포함) 자기 답과 비교 (주인 API 키, 기본 주인만) |
+| 제미니 | `ask_gemini` | Claude가 Google Gemini에게(최신 모델 자동 선택: Helium → Flash, pro는 Carbon) 두 번째 의견을 물어보고(구글 검색 출처 포함) 자기 답과 비교 (주인 API 키, 기본 주인만). 무료 한도(429)·장애 시 `OPENROUTER_API_KEY`가 있으면 OpenRouter 무료 모델로 자동으로 대신 답함 |
 | 유튜브 | `youtube_search` | 유튜브 영상 검색 (리뷰 영상 찾기) |
 | | `youtube_transcript` | 영상 자막을 타임스탬프와 함께 가져와 요약할 수 있게 해 줌 |
 | 메모리 | `memory_save` / `memory_search` / `memory_delete` | 취향·결론·메모를 NAS에 저장하고 다음 검색 때 참고. 검색 기록은 자동 저장. Claude·Gemini가 같은 기억을 공유 |
@@ -24,6 +25,8 @@ Claude나 Gemini가 **네이버 블로그·쇼핑·웹을 직접 검색하고 �
 | NAS 파일 | `nas_find_files` / `nas_list_folder` / `nas_read_file` / `nas_save_note` | 연결한 공유 폴더에서 파일 찾기·읽기, 리서치 결과를 NAS에 저장 |
 | NAS 상태 | `nas_status` | CPU·메모리, 볼륨 용량, 디스크 온도·SMART |
 | 사진 정리 | `photo_organize_plan` / `photo_find_duplicates` / `photo_apply` / `photo_undo` | 촬영일별 폴더 정리, 날짜형 이름 바꾸기, 똑같은 사진 찾기. **항상 계획을 먼저 보여주고 승인 후 실행**, 되돌리기 가능, 삭제 없음 |
+| NAS 요약·도커 | `nas_overview` / `docker_containers` / `docker_logs` / `docker_restart` | NAS 한눈에 요약(시스템+도커+서비스 연결), Container Manager 컨테이너 목록·리소스, 최근 로그, 재시작(`confirmed=True` 일 때만, 이 서버 자신의 컨테이너는 막음). DSM 설정 시에만 도구 목록에 표시 |
+| 관리 API (HTTP) | `GET /api/admin/status` · `GET/POST /api/admin/config` · `POST /api/admin/test` | 피클 미니앱 대시보드용. `ADMIN_API_TOKEN` Bearer 인증, API 키를 `DATA_DIR/runtime_config.json`에 저장해 재빌드 없이 즉시 반영, 연동 연결 테스트. 비밀 값은 마지막 4자리만 마스킹해서 돌려줌 |
 | 위치 기록 | `location_devices` / `location_now` / `location_timeline` / `location_export` | Traccar에 쌓인 휴대폰 위치로 날짜별 머문 곳(식당·카페 이름까지)·이동 거리 정리, 여행 일지, GPX·지도 파일을 NAS(원드라이브 동기화 폴더)에 저장 |
 | 알림 | `kakao_alert_connect` / `kakao_alert_disconnect` / `my_alerts` / `notify_test` / `telegram_find_chat_ids` | Claude 안 알림함(텔레그램·ntfy 없어도 가격 알림이 쌓이고, 다른 도구를 쓸 때 "🔔 새 알림"으로 알려 줌), 텔레그램·ntfy 시험 알림과 원인 안내, 봇에게 말 건 사람의 chat id 찾기 (가족 등록용) |
 | 도움말 | `help` / `set_my_alerts` | 로그인한 사람 권한에 맞춘 기능 안내·예시 문장, 내 알림(ntfy·텔레그램) 직접 설정 |
@@ -31,6 +34,8 @@ Claude나 Gemini가 **네이버 블로그·쇼핑·웹을 직접 검색하고 �
 | 댓글 (기본 꺼짐) | `comment_preview` / `comment_post` / `comment_history` / `naver_login_status` | 블로그 글을 읽고 댓글 초안 → **사용자가 승인한 것만** 한 건씩 게시 |
 
 협찬 판별은 "소정의 원고료", "제품을 제공받아", "쿠팡 파트너스", "체험단" 같은 표기를 찾아서 합니다. "내돈내산" 표기는 반대로 표시해 줍니다.
+
+> 키·설정이 없는 기능의 도구(제미니·OpenRouter·카카오 장소·DSM·도커)는 도구 목록에 아예 나오지 않아요. `.env`를 바꾸거나 `POST /api/admin/config`로 키를 저장하면 컨테이너를 다시 빌드하지 않고 바로 도구가 켜집니다.
 
 ---
 
@@ -179,6 +184,8 @@ Claude에게 **"엄마 초대 링크 만들어줘"** → 나온 링크(`https://
 1. DSM **제어판 → 사용자 → 생성**으로 상태 조회 전용 계정을 만들고 **administrators** 그룹에 넣습니다 (2단계 인증 끈 계정이어야 해요).
 2. `.env`에 `DSM_URL=http://NAS내부IP:5000`, `DSM_USER`, `DSM_PASSWORD` 입력.
    이 계정 비밀번호는 NAS 안의 `.env`에만 저장되고 밖으로 나가지 않습니다.
+3. 이제 Claude에게 "NAS 상태 어때?"(`nas_status`) 말고도 **"NAS 한눈에 보여줘"**(`nas_overview` — 시스템+도커+주요 서비스 연결을 한 번에), **"도커 컨테이너 상태 보여줘"**(`docker_containers`), **"naver-mcp 로그 보여줘"**(`docker_logs`)를 쓸 수 있어요.
+4. 컨테이너 재시작(`docker_restart`)은 사용자가 채팅에서 허락한 뒤에만(`confirmed=True`) 실행되고, 이 MCP 서버 자신의 컨테이너(`naver-mcp`)는 재시작하지 않아요. Container Manager 패키지가 설치돼 있어야 도커 도구가 동작합니다.
 
 ### 5-5. 위치 기록 (Traccar) — 여행 경로·머문 곳 자동 정리
 휴대폰이 GPS 위치를 NAS로 보내고, Claude가 "오늘 어디 다녔는지"를 가게 이름까지 정리해 줍니다.
@@ -295,6 +302,27 @@ Claude에게 "딥시크한테도 물어봐", "다른 AI 의견도 들어봐"라�
 - 60초마다 오래된 세션을 자동으로 정리하고, Chromium이 다시 시작되면 남아 있던 세션도 자동으로 닫아요.
 - 동시에 여는 탭 수는 `.env` 의 `MAX_BROWSER_PAGES`(기본 4)로 조절해요. 메모리가 부족하면 2~3으로 낮추고, 컨테이너에는 `mem_limit: 3g`·`shm_size: 1gb`·`init: true`가 들어 있습니다.
 
+### 5-8-2. 관리 HTTP API (`/api/admin/...`) 와 재배포 없는 설정 변경
+피클 미니앱 대시보드에서 서버·NAS 상태를 보고, API 키를 바꾸고, 연결을 시험해 볼 수 있는 JSON API예요.
+
+`.env`에 `ADMIN_API_TOKEN`(임의의 긴 문자열)을 넣고 컨테이너를 다시 시작하면 켜져요. **비어 있으면 관리 API는 503으로 꺼져 있어요.**
+```yaml
+ADMIN_API_TOKEN: "아무도 모를 긴 문자열"
+# ADMIN_CORS_ORIGINS: "https://피클미니앱주소"   # 기본 "*" (쉼표로 여러 개 지정 가능)
+```
+모든 요청에 `Authorization: Bearer <ADMIN_API_TOKEN>` 헤더가 필요해요. (MCP 로그인과 별개인 관리용 키예요.)
+
+| 메서드·경로 | 하는 일 |
+|---|---|
+| `GET /api/admin/status` | 서버·NAS·도커 요약 + 연동 키 활성 여부(비밀 값은 `••••1234`처럼 마지막 4자리만). `?nas=0`이면 DSM 조회 생략(빠름) |
+| `GET /api/admin/config` | 현재 설정 목록(비밀 값 마스킹) |
+| `POST /api/admin/config` | `{"gemini_api_key": "...", "openrouter_api_key": "..."}` 처럼 보내면 `DATA_DIR/runtime_config.json`에 저장하고 **즉시** settings에 반영. 빈 문자열/`null`은 해제(환경변수 값으로 되돌림). 키가 새로 생기면 조건부 도구도 바로 켜짐 |
+| `POST /api/admin/test` | `{"services": ["gemini", "openrouter", "naver_search", "naver_datalab", "kakao", "dsm", "docker", "tavily"]}` (생략 시 전체) 연결 테스트 결과 `{service, configured, ok, skipped, message, ms}` |
+
+- 바꿀 수 있는 설정: `gemini_api_key` `gemini_model` `openrouter_api_key` `openrouter_model` `naver_client_id` `naver_client_secret` `naver_hub_id` `naver_hub_secret` `kakao_rest_key` `kakao_client_secret` `tavily_api_key` `dsm_url` `dsm_user` `dsm_password` `dsm_verify_ssl` `traccar_*`.
+- 저장 파일(`runtime_config.json`)은 컨테이너의 `/data`에 있으니 재시작해도 유지돼요. 응답에는 비밀 값이 절대 평문으로 나가지 않고 `••••` + 마지막 4자리만 나가요.
+- 화면(피클 미니앱)은 `fetch(주소 + '/api/admin/status', {headers: {'Authorization': 'Bearer ' + 토큰}})` 처럼 부르면 돼요. CORS는 `ADMIN_CORS_ORIGINS`로 제한할 수 있어요.
+
 ### 5-8. 네이버 블로그 댓글 (선택, 신중하게)
 자동으로 여러 곳에 다는 기능은 **일부러 없습니다**. 네이버는 반복·대량 댓글을 스팸으로 보고 계정을 제한할 수 있어요. 대신 이렇게 동작합니다.
 1. Claude가 글을 읽고 댓글 초안을 써서 보여줌 (`comment_preview`)
@@ -318,6 +346,10 @@ Claude에게 "딥시크한테도 물어봐", "다른 AI 의견도 들어봐"라�
 - "이 상품 140만원 아래로 내려가면 알려줘"
 - "NAS에서 '제주' 들어간 사진 폴더 찾아줘" / "방금 비교한 거 NAS에 저장해줘"
 - "NAS 디스크 온도랑 용량 괜찮아?"
+- "NAS 한눈에 보여줘" / "도커 컨테이너 상태 보여줘" / "naver-mcp 로그 보여줘"
+- "traccar 컨테이너 재시작해줘" (허락한 뒤에만 실행)
+- "스마트스토어 사입 후보 '무선마우스' 쇼핑 트렌드 보여줘"
+- "제미니 한도 걸리면 오픈라우터 무료 모델로 대신 답해줘"
 - "어제 다녀온 식당이랑 카페 정리해서 여행 일지로 써줘"
 - "photo 폴더의 MobileBackup 사진을 연/월 폴더로 정리하는 계획 보여줘" / "중복 사진 찾아줘"
 - "이 블로그 글에 댓글 하나 써줘 (달기 전에 보여줘)"
@@ -338,7 +370,10 @@ Claude에게 "딥시크한테도 물어봐", "다른 AI 의견도 들어봐"라�
 | 컨테이너가 시작 안 됨 | `docker-compose.yml`에 없는 공유 폴더를 연결했는지 확인 |
 | 컨테이너가 자꾸 재시작 | Container Manager → 컨테이너 → 로그 확인, 메모리 3GB 제한 확인. `.env` 의 `MAX_BROWSER_PAGES` 를 2~3으로 낮춰 보세요 |
 | 브라우저가 느리거나 페이지가 자주 막힘 | `USER_AGENT`(기본 Chrome/159)나 `PAGE_TIMEOUT_MS`(기본 20000)를 조절. 오래된 세션은 60초마다 자동 정리돼요 |
-| Gemini가 모델을 못 찾음(404)·한도(429) | 잠시 뒤 다시 시도하고, 계속되면 `.env` 의 `GEMINI_MODEL` 을 `auto` 또는 `gemini-helium` 으로 두세요 |
+| Gemini가 모델을 못 찾음(404)·한도(429) | 잠시 뒤 다시 시도하고, 계속되면 `.env` 의 `GEMINI_MODEL` 을 `auto` 또는 `gemini-helium` 으로 두세요. `OPENROUTER_API_KEY`가 있으면 한도·장애 때 OpenRouter 무료 모델로 자동 대체돼요 |
+| 관리 API가 503 | `.env` 의 `ADMIN_API_TOKEN` 이 비어 있어요. 넣고 컨테이너 다시 시작 |
+| 도커 도구가 안 보임 | `DSM_URL/DSM_USER/DSM_PASSWORD` 설정과 administrators 권한, Container Manager 설치 여부 확인. 관리 API로 DSM 키를 넣어도 다시 빌드 없이 바로 켜져요 |
+| 쇼핑 트렌드가 401/403 | `NAVER_CLIENT_ID/SECRET` 앱의 API 설정에서 '데이터랩(쇼핑인사이트)'을 켜야 해요 |
 
 로그 보기: Container Manager → 컨테이너 → `naver-mcp` → 로그
 
@@ -349,6 +384,7 @@ Claude에게 "딥시크한테도 물어봐", "다른 AI 의견도 들어봐"라�
 | 묶음 | 환경변수 | 설명 |
 |---|---|---|
 | 로그인 | `PUBLIC_URL` `OWNER_ID` `OWNER_PASSWORD` `MCP_AUTH_TOKEN` | 바깥 주소, 주인 계정, 비밀 주소용 토큰(선택) |
+| 관리 API | `ADMIN_API_TOKEN` `ADMIN_CORS_ORIGINS` | `/api/admin/...` Bearer 토큰(비우면 꺼짐), 허용 Origin(기본 `*`) |
 | 서버 | `MCP_HOST` `MCP_PORT` `MCP_TRANSPORT` `DATA_DIR` `TZ` | 기본값 그대로 쓰면 돼요 (`DATA_DIR` 기본 `/data`) |
 | 검색 | `NAVER_CLIENT_ID/SECRET` `NAVER_HUB_CLIENT_ID/SECRET` `TAVILY_API_KEY` `KAKAO_REST_KEY` | 네이버(개발자센터/API HUB), Tavily, 다음·카카오맵 |
 | AI | `GEMINI_API_KEY` `GEMINI_MODEL` `OPENROUTER_API_KEY` `OPENROUTER_MODEL` | 제미니(기본 auto: Helium, pro: Carbon), OpenRouter 무료 모델 |
