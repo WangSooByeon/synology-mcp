@@ -1,6 +1,7 @@
 import asyncio
 import os
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -165,3 +166,54 @@ def test_idle_sessions_expire(monkeypatch):
     assert wc._expired(s, now + wc.IDLE_S + 1)
     s.used = now + wc.LIFETIME_S
     assert wc._expired(s, now + wc.LIFETIME_S + 1)
+
+
+def test_cleanup_closes_only_expired_sessions(monkeypatch):
+    class FakeCtx:
+        def __init__(self):
+            self.closed = 0
+
+        async def close(self):
+            self.closed += 1
+
+    now = time.time()
+    fresh_ctx, old_ctx = FakeCtx(), FakeCtx()
+    fresh = wc.Session(id="fresh", user="owner", ctx=fresh_ctx, page=None, used=now, created=now)
+    old = wc.Session(id="old", user="owner", ctx=old_ctx, page=None,
+                     used=now - wc.IDLE_S - 1, created=now - wc.IDLE_S - 1)
+
+    async def run():
+        monkeypatch.setattr(wc, "_lock", asyncio.Lock())
+        wc._sessions.clear()
+        wc._sessions.update({"fresh": fresh, "old": old})
+        try:
+            n = await wc.cleanup()
+            assert n == 1 and "old" not in wc._sessions and "fresh" in wc._sessions
+            assert old_ctx.closed == 1 and fresh_ctx.closed == 0
+        finally:
+            wc._sessions.clear()
+
+    asyncio.run(run())
+
+
+def test_cleanup_loop_starts_and_stops_with_sessions(monkeypatch):
+    class FakeCtx:
+        async def close(self):
+            pass
+
+    async def run():
+        monkeypatch.setattr(wc, "_lock", asyncio.Lock())
+        wc._sessions.clear()
+        wc._stop_cleanup_loop()
+        wc._sessions["a"] = wc.Session(id="a", user="owner", ctx=FakeCtx(), page=None)
+        wc._ensure_cleanup_loop()
+        task = wc._cleanup_task
+        assert task is not None and not task.done()
+        await wc.close_all()
+        assert wc._cleanup_task is None and not wc._sessions
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+    asyncio.run(run())

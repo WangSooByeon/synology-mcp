@@ -7,7 +7,6 @@ import logging
 from urllib.parse import urlparse
 
 from . import extract, naver, shopping, websearch
-from .config import settings
 from .text import truncate
 
 log = logging.getLogger(__name__)

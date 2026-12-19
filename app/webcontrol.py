@@ -28,7 +28,8 @@ log = logging.getLogger(__name__)
 IDLE_S = 5 * 60
 LIFETIME_S = 20 * 60
 MAX_PER_USER = 2
-MAX_TOTAL = 3
+# DS918+ 3GB 제한에서 Playwright 컨텍스트를 너무 많이 열지 않도록 전체 세션 수는 2개까지만 둔다
+MAX_TOTAL = 2
 _BLOCKED_TYPES = {"image", "media", "font"}
 
 RISKY = re.compile(
@@ -112,6 +113,7 @@ class Session:
 
 _sessions: dict[str, Session] = {}
 _lock = asyncio.Lock()
+_cleanup_task: asyncio.Task | None = None
 
 
 def _expired(s: Session, now: float) -> bool:
@@ -126,11 +128,49 @@ async def _close(s: Session) -> None:
         pass
 
 
-async def cleanup() -> None:
+async def _cleanup_unlocked() -> int:
+    """만료된 세션을 닫는다. (호출한 쪽이 _lock 을 잡고 있어야 함)"""
     now = time.time()
-    for s in [s for s in _sessions.values() if _expired(s, now)]:
+    expired = [s for s in list(_sessions.values()) if _expired(s, now)]
+    for s in expired:
         log.info("브라우저 세션 %s 자동 종료", s.id)
         await _close(s)
+    return len(expired)
+
+
+async def cleanup() -> int:
+    """만료된 브라우저 세션을 정리한다. (60초마다 백그라운드에서도 돈다)"""
+    async with _lock:
+        return await _cleanup_unlocked()
+
+
+async def _cleanup_loop(interval: float = 60.0) -> None:
+    """세션이 있는 동안만 돌며 오래 남은 브라우저 컨텍스트를 닫는다 (메모리 누수 방지)."""
+    try:
+        while _sessions:
+            await asyncio.sleep(interval)
+            try:
+                await cleanup()
+            except Exception as e:  # noqa: BLE001
+                log.warning("브라우저 세션 정리 실패: %s", e)
+    except asyncio.CancelledError:
+        pass
+
+
+def _ensure_cleanup_loop() -> None:
+    global _cleanup_task
+    if _cleanup_task is None or _cleanup_task.done():
+        try:
+            _cleanup_task = asyncio.get_running_loop().create_task(_cleanup_loop())
+        except RuntimeError:  # 이벤트 루프가 없는 테스트 환경
+            _cleanup_task = None
+
+
+def _stop_cleanup_loop() -> None:
+    global _cleanup_task
+    t, _cleanup_task = _cleanup_task, None
+    if t is not None and not t.done():
+        t.cancel()
 
 
 def _attach(s: Session, page) -> None:
@@ -149,31 +189,46 @@ def _attach(s: Session, page) -> None:
 async def open_session(user: str, url: str, mobile: bool = False, cookies: list[dict] | None = None) -> Session:
     url = check_url(url)
     async with _lock:
-        await cleanup()
+        if _sessions and not getattr(pool, "running", True):
+            # 브라우저가 죽었다 다시 띄워진 뒤라 예전 컨텍스트는 쓸 수 없다
+            log.info("브라우저가 다시 시작돼 예전 세션 %d개를 정리합니다", len(_sessions))
+            for old in list(_sessions.values()):
+                await _close(old)
+        await _cleanup_unlocked()
         mine = sorted((s for s in _sessions.values() if s.user == user), key=lambda s: s.used)
         while len(mine) >= MAX_PER_USER:
             await _close(mine.pop(0))
         if len(_sessions) >= MAX_TOTAL:
             raise WebError("지금 열린 브라우저가 너무 많아요. 잠시 뒤 다시 해 주세요.")
         ctx = await pool.new_context(mobile=mobile, accept_downloads=False)
-        if cookies:
-            await ctx.add_cookies(cookies)
-        await ctx.route("**/*", _route)
-        page = await ctx.new_page()
-        s = Session(id=secrets.token_hex(3), user=user, ctx=ctx, page=page, naver_login=bool(cookies))
-        _attach(s, page)
+        try:
+            if cookies:
+                await ctx.add_cookies(cookies)
+            await ctx.route("**/*", _route)
+            page = await ctx.new_page()
+            s = Session(id=secrets.token_hex(3), user=user, ctx=ctx, page=page, naver_login=bool(cookies))
+            _attach(s, page)
 
-        def on_page(p):  # 새 탭으로 열리면 그 탭을 따라간다
-            s.page = p
-            _attach(s, p)
+            def on_page(p):  # 새 탭으로 열리면 그 탭을 따라간다
+                s.page = p
+                _attach(s, p)
 
-        ctx.on("page", on_page)
-        _sessions[s.id] = s
+            ctx.on("page", on_page)
+            _sessions[s.id] = s
+        except Exception:
+            try:
+                await ctx.close()
+            except Exception:  # noqa: BLE001
+                pass
+            raise
+        _ensure_cleanup_loop()
     try:
         await page.goto(url, wait_until="domcontentloaded")
     except Exception as e:  # noqa: BLE001
         if "ERR_BLOCKED_BY_CLIENT" in str(e):
             await _close(s)
+            if not _sessions:
+                _stop_cleanup_loop()
             raise WebError("집 안 네트워크로 이어지는 주소라 열지 않았어요.") from e
         log.info("페이지 열기 경고: %s", e)
     await _settle(page)
@@ -185,6 +240,16 @@ async def get(user: str, sid: str) -> Session:
     s = _sessions.get((sid or "").strip())
     if not s or s.user != user:
         raise WebError("그 브라우저 세션이 없어요 (5분 동안 안 쓰면 자동으로 닫혀요). browser_open 으로 다시 여세요.")
+    if not getattr(pool, "running", True):
+        await _close(s)
+        raise WebError("브라우저가 다시 시작돼서 세션이 닫혔어요. browser_open 으로 다시 여세요.")
+    try:
+        closed = s.page is None or s.page.is_closed()
+    except Exception:  # noqa: BLE001
+        closed = True
+    if closed:
+        await _close(s)
+        raise WebError("열려 있던 탭이 닫혔어요. browser_open 으로 다시 여세요.")
     s.used = time.time()
     return s
 
@@ -194,10 +259,13 @@ async def close_session(user: str, sid: str) -> bool:
     if not s or s.user != user:
         return False
     await _close(s)
+    if not _sessions:
+        _stop_cleanup_loop()
     return True
 
 
 async def close_all() -> None:
+    _stop_cleanup_loop()
     for s in list(_sessions.values()):
         await _close(s)
 

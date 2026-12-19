@@ -6,11 +6,19 @@ services:
     pull_policy: always   # 빌드/시작할 때마다 최신 이미지 받기
     container_name: naver-mcp
     restart: unless-stopped
+    # Chromium 자식 프로세스(좀비) 정리와 종료 시간 확보 (3GB 메모리 제한 환경에서 안정적)
+    init: true
+    stop_grace_period: 30s
     ports:
       - "8765:8000"
     env_file: .env
     shm_size: "1gb"
     mem_limit: 3g
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     volumes:
       # 기억(메모리), 가격 추적, 댓글 기록이 저장되는 곳 — 꼭 유지하세요
       - ./data:/data
