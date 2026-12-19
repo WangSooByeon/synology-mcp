@@ -446,6 +446,11 @@ async def chat(user: users.User, history: list[dict], text: str, *, free_first: 
     """HTTP 채팅용 깔끔한 진입 함수. 기본은 무료 모델 우선(Gemini → OpenRouter 폴백)."""
     trace: dict = {"model": "", "tools_used": []}
     t0 = time.monotonic()
+    if text.replace(" ", "").strip("?.!") in ("도움말", "사용법", "help", "뭘할수있어"):
+        from . import helptext
+
+        return ChatResult(reply=helptext.build(user), engine="help", model="help",
+                          tools_used=["help"], elapsed_ms=int((time.monotonic() - t0) * 1000))
     reply, engine = await answer(user, history, text, trace=trace, free_first=free_first, surface=surface)
     return ChatResult(
         reply=reply,
