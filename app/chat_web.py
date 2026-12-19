@@ -1,0 +1,834 @@
+"""/chat: 가족용 PWA 웹 채팅 앱 (폰 '홈 화면에 추가'로 앱처럼 설치).
+
+- GET  /chat                : 모바일 채팅 페이지 (로그인 안 됐으면 로그인 화면)
+- GET  /chat/manifest.json  : PWA 매니페스트 (name/short_name: NAS AI)
+- GET  /chat/icon.svg       : AI 로봇 아이콘 (매니페스트·apple-touch-icon)
+- GET  /chat/style.css · /chat/app.js · /chat/sw.js : 페이지 자산·서비스워커
+- POST /api/chat/login      : {"username","password"} 또는 {"token"} → HttpOnly 세션 쿠키
+- GET  /api/chat/me         : 지금 로그인한 사람 (이름·역할·권한)
+- POST /api/chat/logout     : 로그아웃 (세션·쿠키 삭제)
+- GET  /api/chat/history    : 내 최근 대화
+- POST /api/chat/message    : {"message": "..."} (또는 {"reset": true}) → agent.chat(내 권한으로)
+- DELETE /api/chat/message  : 내 대화 기록 초기화
+
+인증은 /notes 와 같은 계정 체계(app/users.py)를 쓴다: 주인(OWNER_ID/OWNER_PASSWORD) 또는
+가족 계정(아이디/비밀번호), 접속 토큰, ADMIN_API_TOKEN(주인으로 로그인).
+채팅 권한은 항상 로그인한 사람 자신의 권한이며, 일반 가족에게 주인 권한이나
+ADMIN_API_TOKEN 은 어떤 응답에도 내보내지 않는다.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hmac
+import html
+import json
+import logging
+import secrets
+import time
+from typing import Any
+
+from starlette.requests import Request
+from starlette.responses import HTMLResponse, JSONResponse, Response
+
+from . import admin, agent, db, users
+from .config import settings
+
+log = logging.getLogger(__name__)
+
+COOKIE = "chat_session"
+SESSION_DAYS = 30
+MAX_MESSAGES_KEEP = 60          # 화면에 다시 불러올 최근 메시지 수
+LOGIN_FAIL_LIMIT = 10           # 10분 안에 이만큼 실패하면 잠시 막는다
+LOGIN_FAIL_WINDOW = 600.0
+
+_sessions: dict[str, tuple[str, float]] = {}   # 세션 토큰 → (사용자 이름, 만료 시각)
+_fails: dict[str, list[float]] = {}
+_busy: set[str] = set()                         # 지금 답을 만드는 중인 세션(web:<이름>)
+
+PUBLIC_HEADERS = {
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+}
+PAGE_HEADERS = {
+    **PUBLIC_HEADERS,
+    "X-Frame-Options": "DENY",
+    "Content-Security-Policy": (
+        "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+        "connect-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; "
+        "form-action 'self'; frame-ancestors 'none'"
+    ),
+}
+STATIC_HEADERS = {**PUBLIC_HEADERS, "Cache-Control": "no-cache"}
+
+
+# ---- 세션 -----------------------------------------------------------------------
+
+
+def _ip(request: Request) -> str:
+    return request.headers.get("x-forwarded-for", request.client.host if request.client else "?").split(",")[0].strip()
+
+
+def _purge() -> None:
+    now = time.time()
+    for tok, (_, exp) in list(_sessions.items()):
+        if exp < now:
+            _sessions.pop(tok, None)
+
+
+def _session_user(request: Request) -> users.User | None:
+    tok = request.cookies.get(COOKIE, "")
+    if not tok:
+        return None
+    s = _sessions.get(tok)
+    if not s or s[1] < time.time():
+        _sessions.pop(tok, None)
+        return None
+    u = users.owner() if s[0] == users.OWNER else users.get(s[0])
+    if u is None or u.active is False:
+        _sessions.pop(tok, None)
+        return None
+    return u
+
+
+def _new_session(request: Request, u: users.User, response: Response) -> None:
+    _purge()
+    tok = secrets.token_urlsafe(32)
+    _sessions[tok] = (u.name, time.time() + SESSION_DAYS * 86400)
+    response.set_cookie(
+        COOKIE, tok, max_age=SESSION_DAYS * 86400, httponly=True, samesite="lax",
+        secure=settings.public_url.startswith("https"), path="/",
+    )
+
+
+def _chat_session(u: users.User) -> str:
+    """사람마다 따로인 웹 채팅 세션 이름. 클라이언트가 정할 수 없다."""
+    return f"web:{u.name}"
+
+
+def _role(u: users.User) -> str:
+    return "owner" if u.name == users.OWNER else "user"
+
+
+def _public_user(u: users.User) -> dict[str, Any]:
+    """화면에 보여 줄 공개 정보만. token·password_hash·ADMIN_API_TOKEN 은 절대 넣지 않는다."""
+    return {
+        "name": u.name,
+        "role": _role(u),
+        "perms": list(u.perms) if u.name != users.OWNER else list(users.PERMS),
+        "is_owner": u.name == users.OWNER,
+    }
+
+
+# ---- 응답 도우미 -----------------------------------------------------------------
+
+
+def _json(payload: dict[str, Any], status: int = 200) -> JSONResponse:
+    return JSONResponse(payload, status_code=status, headers=PUBLIC_HEADERS)
+
+
+def _error(status: int, error: str, message: str, **extra: Any) -> JSONResponse:
+    return _json({"ok": False, "error": error, "message": message, **extra}, status)
+
+
+async def _read_json(request: Request) -> tuple[Any, bool]:
+    raw = await request.body()
+    if not raw.strip():
+        return {}, True
+    try:
+        return json.loads(raw), True
+    except (ValueError, TypeError):
+        return None, False
+
+
+def _wants_json(request: Request) -> bool:
+    return "application/json" in (request.headers.get("content-type") or "").lower()
+
+
+# ---- 페이지·정적 자산 ------------------------------------------------------------
+
+
+ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="NAS AI">
+<defs>
+<linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7c5cff"/><stop offset="1" stop-color="#4b3bd6"/></linearGradient>
+<linearGradient id="face" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#e9e4ff"/></linearGradient>
+</defs>
+<rect width="512" height="512" rx="116" fill="url(#bg)"/>
+<circle cx="256" cy="256" r="188" fill="#ffffff" opacity=".10"/>
+<rect x="136" y="176" width="240" height="196" rx="52" fill="url(#face)"/>
+<rect x="176" y="126" width="160" height="76" rx="38" fill="#ffffff"/>
+<rect x="252" y="88" width="12" height="46" rx="6" fill="#ffffff"/>
+<circle cx="258" cy="80" r="20" fill="#ffd166"/>
+<circle cx="204" cy="256" r="26" fill="#3a2bb3"/><circle cx="308" cy="256" r="26" fill="#3a2bb3"/>
+<circle cx="213" cy="246" r="9" fill="#ffffff"/><circle cx="317" cy="246" r="9" fill="#ffffff"/>
+<path d="M204 318c28 24 76 24 104 0" stroke="#3a2bb3" stroke-width="16" stroke-linecap="round" fill="none"/>
+<circle cx="152" cy="300" r="14" fill="#ffd166"/><circle cx="360" cy="300" r="14" fill="#ffd166"/>
+<rect x="222" y="372" width="68" height="34" rx="12" fill="#ffffff" opacity=".9"/>
+</svg>"""
+
+CSS = """
+:root{--bg:#f4f5fb;--card:#fff;--ink:#1c1f2a;--muted:#6b7280;--line:#e5e7f0;--brand:#6b4fe0;--brand-d:#4b3bd6;--user:#6b4fe0;--bot:#fff;--ok:#15803d;--err:#b91c1c;--radius:18px}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{font-family:-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR",sans-serif;background:var(--bg);color:var(--ink);font-size:18px;line-height:1.6;-webkit-text-size-adjust:100%}
+button{font:inherit;cursor:pointer}
+input,textarea{font:inherit;color:inherit}
+.muted{color:var(--muted)}
+.logo{width:96px;height:96px;border-radius:24px;box-shadow:0 8px 24px rgba(75,59,214,.25)}
+.logo-sm{width:42px;height:42px;border-radius:12px}
+/* ---- 로그인 ---- */
+.login-wrap{min-height:100%;display:flex;align-items:center;justify-content:center;padding:24px 18px calc(24px + env(safe-area-inset-bottom))}
+.login-card{width:100%;max-width:420px;background:var(--card);border-radius:24px;padding:28px 24px 22px;box-shadow:0 10px 34px rgba(28,31,42,.10);text-align:center}
+.login-card h1{margin:12px 0 2px;font-size:32px;letter-spacing:-.5px}
+.login-card .sub{margin:0 0 20px}
+.login-card form{text-align:left;margin-top:14px}
+.login-card label{display:block;font-weight:700;font-size:16px;margin:0 0 4px}
+.login-card input{width:100%;padding:14px 14px;border:2px solid var(--line);border-radius:14px;font-size:18px;margin-bottom:14px;background:#fafbff}
+.login-card input:focus{outline:none;border-color:var(--brand);background:#fff}
+button.primary{width:100%;padding:15px;border:0;border-radius:14px;background:var(--brand);color:#fff;font-size:19px;font-weight:800}
+button.primary:active{background:var(--brand-d)}
+.error{background:#fef2f2;color:var(--err);border:1px solid #fecaca;padding:10px 12px;border-radius:12px;margin-bottom:12px;font-size:16px}
+.hint{margin:18px 0 0;font-size:15px;color:var(--muted);background:#f6f4ff;padding:12px;border-radius:14px;text-align:left}
+details.token-login{margin-top:16px;font-size:16px;text-align:left}
+details.token-login summary{cursor:pointer;color:var(--muted);font-weight:700;padding:6px 0}
+details.token-login input{margin-bottom:10px}
+details.token-login button{padding:12px;border:0;border-radius:12px;background:#eef0f6;font-weight:700;width:100%}
+/* ---- 채팅 ---- */
+.app{display:flex;flex-direction:column;height:100%;height:100dvh}
+.top{display:flex;align-items:center;gap:10px;padding:10px 12px;padding-top:calc(10px + env(safe-area-inset-top));background:var(--card);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
+.brand{display:flex;align-items:center;gap:9px;min-width:0;flex:1}
+.brand strong{display:block;font-size:20px;line-height:1.15}
+.who{font-size:13px;color:var(--muted);display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.top-actions{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+.ghost{border:1px solid var(--line);background:#fff;border-radius:12px;padding:8px 10px;font-size:14px;font-weight:700;color:#374151}
+.ghost:active{background:#f1f2f8}
+.banner{background:#eef2ff;border-bottom:1px solid #dbe1ff;padding:10px 14px;font-size:15px;display:flex;gap:10px;align-items:center;justify-content:space-between}
+.banner button{border:0;background:var(--brand);color:#fff;border-radius:11px;padding:9px 12px;font-weight:800;font-size:15px;white-space:nowrap}
+.banner .close{border:0;background:transparent;color:var(--muted);font-size:20px;padding:0 4px}
+.chat{flex:1;overflow-y:auto;padding:16px 12px 10px;-webkit-overflow-scrolling:touch}
+.messages{max-width:760px;margin:0 auto;display:flex;flex-direction:column;gap:12px}
+.msg{display:flex;flex-direction:column;max-width:88%}
+.msg.user{align-self:flex-end;align-items:flex-end}
+.msg.bot{align-self:flex-start;align-items:flex-start}
+.bubble{padding:12px 15px;border-radius:20px;font-size:18px;word-break:break-word;white-space:normal;box-shadow:0 1px 2px rgba(0,0,0,.05)}
+.msg.user .bubble{background:var(--user);color:#fff;border-bottom-right-radius:6px}
+.msg.bot .bubble{background:var(--bot);border:1px solid var(--line);border-bottom-left-radius:6px}
+.bubble a{color:var(--brand);word-break:break-all}
+.msg.user .bubble a{color:#fff;text-decoration:underline}
+.bubble code{background:#f0f1f6;padding:1px 5px;border-radius:5px;font-size:16px}
+.bubble pre{background:#0f172a;color:#e2e8f0;padding:10px 12px;border-radius:12px;overflow-x:auto;font-size:15px}
+.bubble p{margin:0 0 8px}.bubble p:last-child{margin-bottom:0}
+.tools{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}
+.tool{font-size:12.5px;background:#ece9ff;color:#4338ca;border-radius:999px;padding:3px 9px;font-weight:700}
+.meta{font-size:12px;color:var(--muted);margin-top:4px}
+.empty{max-width:560px;margin:8vh auto 0;text-align:center}
+.empty .hello{font-size:26px;font-weight:800;margin:0 0 4px}
+.empty p{margin:4px 0}
+.typing .bubble{display:inline-flex;gap:5px;align-items:center}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--brand);display:inline-block;animation:blink 1.2s infinite}
+.dot:nth-child(2){animation-delay:.2s}.dot:nth-child(3){animation-delay:.4s}
+@keyframes blink{0%,80%,100%{opacity:.25}40%{opacity:1}}
+.composer{background:var(--card);border-top:1px solid var(--line);padding:8px 10px calc(8px + env(safe-area-inset-bottom))}
+.quick{display:flex;gap:8px;overflow-x:auto;padding:2px 2px 8px;max-width:760px;margin:0 auto;-webkit-overflow-scrolling:touch}
+.quick button{flex:0 0 auto;border:1.5px solid #d9d3ff;background:#f7f5ff;color:#4338ca;border-radius:999px;padding:9px 14px;font-size:16px;font-weight:700;white-space:nowrap}
+.quick button:active{background:#ece7ff}
+.input-row{display:flex;gap:8px;align-items:flex-end;max-width:760px;margin:0 auto}
+#input{flex:1;min-height:52px;max-height:140px;resize:none;padding:13px 14px;border:2px solid var(--line);border-radius:16px;font-size:18px;line-height:1.45;background:#fafbff}
+#input:focus{outline:none;border-color:var(--brand);background:#fff}
+.send{border:0;border-radius:16px;background:var(--brand);color:#fff;font-weight:800;font-size:18px;padding:0 18px;height:52px;min-width:72px}
+.send:disabled{opacity:.5}
+.err-bubble{background:#fef2f2;border:1px solid #fecaca;color:var(--err);border-radius:16px;padding:10px 14px;font-size:16px}
+@media (max-width:420px){.top-actions .label-long{display:none}}
+"""
+
+APP_JS = r"""(function () {
+  'use strict';
+  var loggedIn = document.body.getAttribute('data-logged-in') === '1';
+
+  function $(id) { return document.getElementById(id); }
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function renderBot(text) {
+    var safe = esc(text);
+    safe = safe.replace(/```([\s\S]*?)```/g, function (_, code) { return '<pre>' + code.replace(/^\n+|\n+$/g, '') + '</pre>'; });
+    safe = safe.replace(/`([^`\n]+)`/g, '<code>$1</code>');
+    safe = safe.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+    safe = safe.replace(/(https?:\/\/[^\s<>"')]+)/g, function (url) {
+      return '<a href="' + url + '" target="_blank" rel="noopener noreferrer">' + url + '</a>';
+    });
+    var parts = safe.split(/\n{2,}/).map(function (p) {
+      return '<p>' + p.replace(/\n/g, '<br>') + '</p>';
+    });
+    return parts.join('');
+  }
+
+  /* ---------------- 로그인 화면 ---------------- */
+  if (!loggedIn) {
+    var lf = $('login-form');
+    if (lf) {
+      lf.addEventListener('submit', function (e) {
+        e.preventDefault();
+        var err = $('login-error');
+        err.hidden = true;
+        var btn = lf.querySelector('button[type=submit]');
+        btn.disabled = true; btn.textContent = '로그인 중…';
+        fetch('/api/chat/login', {
+          method: 'POST', credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username: lf.username.value, password: lf.password.value })
+        }).then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
+          .then(function (res) {
+            if (res.ok && res.j.ok) { location.reload(); return; }
+            err.textContent = (res.j && res.j.message) || '아이디 또는 비밀번호가 맞지 않아요.';
+            err.hidden = false;
+            btn.disabled = false; btn.textContent = '로그인';
+          })
+          .catch(function () { err.textContent = '연결에 문제가 있어요. 잠시 후 다시 해 주세요.'; err.hidden = false; btn.disabled = false; btn.textContent = '로그인'; });
+      });
+    }
+    var tf = $('token-form');
+    if (tf) {
+      tf.addEventListener('submit', function (e) {
+        e.preventDefault();
+        var err = $('login-error');
+        err.hidden = true;
+        fetch('/api/chat/login', {
+          method: 'POST', credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token: tf.token.value.trim() })
+        }).then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
+          .then(function (res) {
+            if (res.ok && res.j.ok) { location.reload(); return; }
+            err.textContent = (res.j && res.j.message) || '토큰이 맞지 않아요.';
+            err.hidden = false;
+          })
+          .catch(function () { err.textContent = '연결에 문제가 있어요.'; err.hidden = false; });
+      });
+    }
+    return;
+  }
+
+  /* ---------------- 채팅 화면 ---------------- */
+  var messagesEl = $('messages');
+  var chatEl = $('chat');
+  var emptyEl = $('empty');
+  var form = $('chat-form');
+  var input = $('input');
+  var sendBtn = $('send-btn');
+  var busy = false;
+  var QUICK = ['오늘 날씨 어때?', '최신 뉴스 찾아줘', '내가 저장한 기억 찾아줘', '오늘 할 일 도와줘'];
+
+  function scrollBottom() { chatEl.scrollTop = chatEl.scrollHeight; }
+
+  function addMessage(role, text, tools, meta) {
+    if (emptyEl) emptyEl.hidden = true;
+    var wrap = document.createElement('div');
+    wrap.className = 'msg ' + (role === 'user' ? 'user' : 'bot');
+    var b = document.createElement('div');
+    b.className = 'bubble';
+    if (role === 'user') { b.textContent = text; } else { b.innerHTML = renderBot(text); }
+    wrap.appendChild(b);
+    if (tools && tools.length) {
+      var t = document.createElement('div');
+      t.className = 'tools';
+      tools.forEach(function (name) {
+        var s = document.createElement('span');
+        s.className = 'tool';
+        s.textContent = '🛠 ' + name;
+        t.appendChild(s);
+      });
+      wrap.appendChild(t);
+    }
+    if (meta) {
+      var m = document.createElement('div');
+      m.className = 'meta';
+      m.textContent = meta;
+      wrap.appendChild(m);
+    }
+    messagesEl.appendChild(wrap);
+    scrollBottom();
+    return wrap;
+  }
+
+  function addError(msg) {
+    var d = document.createElement('div');
+    d.className = 'msg bot';
+    var b = document.createElement('div');
+    b.className = 'err-bubble';
+    b.textContent = msg;
+    d.appendChild(b);
+    messagesEl.appendChild(d);
+    scrollBottom();
+  }
+
+  function addTyping() {
+    var wrap = document.createElement('div');
+    wrap.className = 'msg bot typing';
+    wrap.innerHTML = '<div class="bubble"><span class="dot"></span><span class="dot"></span><span class="dot"></span>&nbsp;생각하는 중…</div>';
+    messagesEl.appendChild(wrap);
+    scrollBottom();
+    return wrap;
+  }
+
+  function setBusy(v) {
+    busy = v;
+    sendBtn.disabled = v;
+    input.disabled = v;
+    if (!v) input.focus();
+  }
+
+  function loadHistory() {
+    return fetch('/api/chat/history', { credentials: 'same-origin' })
+      .then(function (r) { if (r.status === 401) { location.reload(); return null; } return r.json(); })
+      .then(function (j) {
+        if (!j || !j.messages) return;
+        j.messages.forEach(function (m) {
+          if (m.role === 'user') addMessage('user', m.text, null, null);
+          else addMessage('bot', m.text, m.tools || [], m.time ? m.time : null);
+        });
+        scrollBottom();
+      })
+      .catch(function () {});
+  }
+
+  function send(text) {
+    text = (text || '').trim();
+    if (!text || busy) return;
+    addMessage('user', text, null, null);
+    input.value = '';
+    input.style.height = 'auto';
+    setBusy(true);
+    var typing = addTyping();
+    fetch('/api/chat/message', {
+      method: 'POST', credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: text })
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (j) { return { status: r.status, j: j }; });
+    }).then(function (res) {
+      typing.remove();
+      if (res.status === 401) { location.reload(); return; }
+      if (!res.j || !res.j.ok) {
+        addError((res.j && res.j.message) || '답을 받지 못했어요. 잠시 후 다시 해 주세요.');
+        return;
+      }
+      var meta = '';
+      if (res.j.engine) meta += (res.j.model || res.j.engine) + ' · ' + (res.j.elapsed_ms ? (res.j.elapsed_ms / 1000).toFixed(1) + '초' : '');
+      addMessage('bot', res.j.reply || '', res.j.tools_used || [], meta);
+    }).catch(function () {
+      typing.remove();
+      addError('인터넷 연결이 끊긴 것 같아요. 다시 보내 주세요.');
+    }).then(function () { setBusy(false); });
+  }
+
+  form.addEventListener('submit', function (e) { e.preventDefault(); send(input.value); });
+  input.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(input.value); }
+  });
+  input.addEventListener('input', function () {
+    input.style.height = 'auto';
+    input.style.height = Math.min(input.scrollHeight, 140) + 'px';
+  });
+
+  var quickEl = $('quick');
+  if (quickEl) {
+    QUICK.forEach(function (q) {
+      var b = document.createElement('button');
+      b.type = 'button'; b.textContent = q;
+      b.addEventListener('click', function () { send(q); });
+      quickEl.appendChild(b);
+    });
+  }
+
+  var resetBtn = $('reset-btn');
+  if (resetBtn) resetBtn.addEventListener('click', function () {
+    if (busy) return;
+    if (!confirm('이 기기에서의 대화 내용을 모두 지울까요?')) return;
+    fetch('/api/chat/message', { method: 'DELETE', credentials: 'same-origin' })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        messagesEl.innerHTML = '';
+        if (emptyEl) emptyEl.hidden = false;
+        if (!j.ok) addError(j.message || '초기화하지 못했어요.');
+      })
+      .catch(function () { addError('초기화하지 못했어요.'); });
+  });
+
+  var logoutBtn = $('logout-btn');
+  if (logoutBtn) logoutBtn.addEventListener('click', function () {
+    fetch('/api/chat/logout', { method: 'POST', credentials: 'same-origin' })
+      .then(function () { location.reload(); })
+      .catch(function () { location.reload(); });
+  });
+
+  /* ---- 홈 화면에 추가 (PWA 설치) ---- */
+  var deferredPrompt = null;
+  var installBtn = $('install-btn');
+  var banner = $('install-banner');
+  window.addEventListener('beforeinstallprompt', function (e) {
+    e.preventDefault();
+    deferredPrompt = e;
+    if (installBtn) installBtn.hidden = false;
+    if (banner) banner.hidden = false;
+  });
+  function promptInstall() {
+    if (!deferredPrompt) return;
+    deferredPrompt.prompt();
+    deferredPrompt.userChoice.finally(function () { deferredPrompt = null; if (banner) banner.hidden = true; if (installBtn) installBtn.hidden = true; });
+  }
+  if (installBtn) installBtn.addEventListener('click', promptInstall);
+  var bannerBtn = $('banner-install');
+  if (bannerBtn) bannerBtn.addEventListener('click', promptInstall);
+  var bannerClose = $('banner-close');
+  if (bannerClose) bannerClose.addEventListener('click', function () { if (banner) banner.hidden = true; });
+  window.addEventListener('appinstalled', function () { if (banner) banner.hidden = true; if (installBtn) installBtn.hidden = true; });
+  var standalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+  if (standalone && banner) banner.hidden = true;
+  // iOS Safari 는 beforeinstallprompt 가 없으니 안내 배너만 띄운다
+  var isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
+  if (isIOS && !standalone && banner) banner.hidden = false;
+
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', function () {
+      navigator.serviceWorker.register('/chat/sw.js', { scope: '/chat' }).catch(function () {});
+    });
+  }
+
+  loadHistory();
+})();
+"""
+
+SW_JS = r"""const CACHE = 'nas-ai-chat-v1';
+const SHELL = ['/chat/style.css', '/chat/app.js', '/chat/icon.svg', '/chat/manifest.json'];
+
+self.addEventListener('install', (e) => {
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+});
+
+self.addEventListener('activate', (e) => {
+  e.waitUntil(
+    caches.keys()
+      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+      .then(() => self.clients.claim())
+  );
+});
+
+self.addEventListener('fetch', (e) => {
+  const req = e.request;
+  if (req.method !== 'GET') return;
+  const url = new URL(req.url);
+  if (url.origin !== location.origin) return;
+  if (url.pathname.startsWith('/api/')) return;   // API 응답은 절대 캐시하지 않는다
+  if (req.mode === 'navigate' || url.pathname === '/chat' || url.pathname === '/chat/') return; // 개인 HTML 도 캐시하지 않는다
+  e.respondWith(
+    caches.match(req).then((hit) => hit || fetch(req).then((res) => {
+      if (res && res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(req, copy)); }
+      return res;
+    }))
+  );
+});
+"""
+
+MANIFEST = {
+    "name": "NAS AI",
+    "short_name": "NAS AI",
+    "description": "우리 집 NAS AI 비서 — 가족이 각자 계정으로 대화해요",
+    "lang": "ko",
+    "dir": "ltr",
+    "start_url": "/chat",
+    "scope": "/chat",
+    "display": "standalone",
+    "orientation": "portrait",
+    "background_color": "#f4f5fb",
+    "theme_color": "#6b4fe0",
+    "icons": [
+        {"src": "/chat/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any"},
+        {"src": "/chat/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "maskable"},
+    ],
+}
+
+PAGE_HEAD = """<!doctype html><html lang="ko"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>NAS AI</title>
+<meta name="description" content="우리 집 NAS AI 비서">
+<meta name="theme-color" content="#6b4fe0">
+<link rel="manifest" href="/chat/manifest.json">
+<link rel="icon" type="image/svg+xml" href="/chat/icon.svg">
+<link rel="apple-touch-icon" href="/chat/icon.svg">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="NAS AI">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="stylesheet" href="/chat/style.css">
+</head>"""
+
+PAGE_FOOT = '<script src="/chat/app.js" defer></script></body></html>'
+
+
+def _login_html() -> str:
+    return (
+        PAGE_HEAD + '<body data-logged-in="0">'
+        '<main class="login-wrap"><div class="login-card">'
+        '<img src="/chat/icon.svg" class="logo" alt="NAS AI">'
+        '<h1>NAS AI</h1><p class="sub muted">가족 AI 비서 · 아이디와 비밀번호로 로그인하세요</p>'
+        '<div id="login-error" class="error" hidden></div>'
+        '<form id="login-form" autocomplete="on">'
+        '<label for="u">아이디</label>'
+        '<input id="u" name="username" autocomplete="username" autocapitalize="none" autocorrect="off" required>'
+        '<label for="p">비밀번호</label>'
+        '<input id="p" name="password" type="password" autocomplete="current-password" required>'
+        '<button type="submit" class="primary">로그인</button></form>'
+        '<details class="token-login"><summary>토큰으로 로그인</summary>'
+        '<form id="token-form"><label for="t">내 접속 토큰</label>'
+        '<input id="t" name="token" type="password" autocomplete="off" autocapitalize="none" required>'
+        '<button type="submit">토큰으로 로그인</button></form></details>'
+        '<p class="hint">📲 폰 브라우저 메뉴에서 <b>‘홈 화면에 추가’</b>를 누르면 앱처럼 열려요. '
+        '계정은 Claude 초대나 주인에게 받은 가족 아이디를 쓰세요.</p>'
+        '</div></main>' + PAGE_FOOT
+    )
+
+
+def _app_html(u: users.User) -> str:
+    who = html.escape(u.name) + (" · 주인" if u.name == users.OWNER else " 님")
+    name = html.escape(u.name)
+    return (
+        PAGE_HEAD + '<body data-logged-in="1">'
+        '<div class="app">'
+        '<header class="top">'
+        '<div class="brand"><img src="/chat/icon.svg" class="logo-sm" alt=""><div>'
+        '<strong>NAS AI</strong><span class="who">' + who + '</span></div></div>'
+        '<div class="top-actions">'
+        '<button id="install-btn" class="ghost" type="button" hidden>📲 홈 화면에 추가</button>'
+        '<button id="reset-btn" class="ghost" type="button">🆕 새 대화</button>'
+        '<button id="logout-btn" class="ghost" type="button">로그아웃</button>'
+        '</div></header>'
+        '<div id="install-banner" class="banner" hidden>'
+        '<span>📲 홈 화면에 추가하면 앱처럼 바로 열려요.</span>'
+        '<span><button id="banner-install" type="button">추가</button> '
+        '<button id="banner-close" class="close" type="button" aria-label="닫기">×</button></span></div>'
+        '<main id="chat" class="chat">'
+        '<div id="messages" class="messages" aria-live="polite"></div>'
+        '<div id="empty" class="empty"><p class="hello">안녕하세요, ' + name + ' 님!</p>'
+        '<p class="muted">무엇을 도와드릴까요? 아래 버튼을 누르거나 직접 물어보세요.</p></div>'
+        '</main>'
+        '<footer class="composer">'
+        '<div id="quick" class="quick" aria-label="빠른 질문"></div>'
+        '<form id="chat-form" class="input-row">'
+        '<textarea id="input" rows="1" placeholder="메시지를 입력하세요" autocomplete="off" enterkeyhint="send"></textarea>'
+        '<button id="send-btn" type="submit" class="send">보내기</button>'
+        '</form></footer></div>' + PAGE_FOOT
+    )
+
+
+async def chat_page(request: Request) -> Response:
+    u = _session_user(request)
+    body = _app_html(u) if u else _login_html()
+    return HTMLResponse(body, headers=PAGE_HEADERS)
+
+
+async def chat_manifest(request: Request) -> Response:
+    return Response(
+        json.dumps(MANIFEST, ensure_ascii=False),
+        media_type="application/manifest+json",
+        headers=STATIC_HEADERS,
+    )
+
+
+async def chat_icon(request: Request) -> Response:
+    return Response(ICON_SVG, media_type="image/svg+xml", headers=STATIC_HEADERS)
+
+
+async def chat_css(request: Request) -> Response:
+    return Response(CSS, media_type="text/css; charset=utf-8", headers=STATIC_HEADERS)
+
+
+async def chat_js(request: Request) -> Response:
+    return Response(APP_JS, media_type="text/javascript; charset=utf-8", headers=STATIC_HEADERS)
+
+
+async def chat_sw(request: Request) -> Response:
+    # 서비스워커는 scope /chat 에서 동작하도록 Service-Worker-Allowed 도 함께 보낸다.
+    return Response(SW_JS, media_type="text/javascript; charset=utf-8",
+                    headers={**STATIC_HEADERS, "Service-Worker-Allowed": "/chat"})
+
+
+# ---- API -------------------------------------------------------------------------
+
+
+async def api_login(request: Request) -> Response:
+    if not _wants_json(request):
+        return _error(415, "unsupported_media_type", "Content-Type: application/json 으로 보내 주세요.")
+    ip = _ip(request)
+    now = time.time()
+    q = [t for t in _fails.get(ip, []) if now - t < LOGIN_FAIL_WINDOW]
+    _fails[ip] = q
+    if len(q) >= LOGIN_FAIL_LIMIT:
+        return _error(429, "too_many_attempts", "로그인 실패가 너무 많아요. 10분 뒤에 다시 해 주세요.")
+
+    body, good = await _read_json(request)
+    if not good or not isinstance(body, dict):
+        return _error(400, "bad_request", "JSON 본문이 올바르지 않아요.")
+
+    u: users.User | None = None
+    token = body.get("token")
+    if isinstance(token, str) and token.strip():
+        given = token.strip()
+        adm = admin.admin_token()
+        if adm and hmac.compare_digest(given.encode(), adm.encode()):
+            u = users.owner()
+        else:
+            u = users.by_token(given)
+        err_msg = "토큰이 맞지 않아요."
+    else:
+        username = body.get("username", body.get("id", ""))
+        password = body.get("password", "")
+        if not isinstance(username, str) or not isinstance(password, str) or not username.strip() or not password:
+            q.append(now)
+            return _error(400, "bad_request", "아이디와 비밀번호를 모두 입력해 주세요.")
+        u = users.login(username, password)
+        err_msg = "아이디 또는 비밀번호가 맞지 않아요."
+
+    if u is None or u.active is False:
+        q.append(now)
+        return _error(401, "invalid_credentials", err_msg)
+
+    resp = _json({"ok": True, "user": _public_user(u)})
+    _new_session(request, u, resp)
+    return resp
+
+
+async def api_me(request: Request) -> Response:
+    u = _session_user(request)
+    if u is None:
+        return _error(401, "unauthorized", "로그인이 필요해요.")
+    return _json({"ok": True, "user": _public_user(u)})
+
+
+async def api_logout(request: Request) -> Response:
+    tok = request.cookies.get(COOKIE, "")
+    if tok:
+        _sessions.pop(tok, None)
+    resp = _json({"ok": True})
+    resp.delete_cookie(COOKIE, path="/")
+    return resp
+
+
+def _recent_messages(session: str, limit: int = MAX_MESSAGES_KEEP) -> list[dict[str, Any]]:
+    admin._ensure_chat()
+    rows = db.conn().execute(
+        "SELECT ts, role, text, engine FROM admin_chat_log WHERE session=? ORDER BY id DESC LIMIT ?",
+        (session, limit),
+    ).fetchall()
+    out = []
+    for r in reversed(rows):
+        out.append({
+            "role": "user" if r["role"] == "user" else "assistant",
+            "text": r["text"],
+            "engine": r["engine"] or "",
+            "time": time.strftime("%H:%M", time.localtime(r["ts"])),
+        })
+    return out
+
+
+async def api_history(request: Request) -> Response:
+    u = _session_user(request)
+    if u is None:
+        return _error(401, "unauthorized", "로그인이 필요해요.")
+    msgs = _recent_messages(_chat_session(u))
+    return _json({"ok": True, "user": _public_user(u), "messages": msgs, "count": len(msgs)})
+
+
+async def api_message(request: Request) -> Response:
+    u = _session_user(request)
+    if u is None:
+        return _error(401, "unauthorized", "로그인이 필요해요. 다시 로그인해 주세요.")
+
+    session = _chat_session(u)
+
+    if request.method == "DELETE":
+        cleared = admin.reset_chat(session)
+        return _json(admin._chat_reset_payload(session, cleared))
+
+    if not _wants_json(request):
+        return _error(415, "unsupported_media_type", "Content-Type: application/json 으로 보내 주세요.")
+    body, good = await _read_json(request)
+    if not good:
+        return _error(400, "bad_request", "JSON 본문이 올바르지 않아요.")
+    if not isinstance(body, dict):
+        return _error(400, "bad_request", '{"message": "..."} 같은 JSON 객체가 필요해요.')
+
+    reset_flag = body.get("reset")
+    if reset_flag is not None and not isinstance(reset_flag, bool):
+        return _error(400, "bad_request", "reset 은 true/false 여야 해요.")
+    raw_msg = body.get("message")
+    if raw_msg is not None and not isinstance(raw_msg, str):
+        return _error(400, "bad_request", "message 는 문자열이어야 해요.")
+    message = (raw_msg or "").strip()
+
+    if reset_flag is True or message.replace(" ", "") == "/초기화":
+        return _json(admin._chat_reset_payload(session, admin.reset_chat(session)))
+
+    if not message:
+        return _error(400, "bad_request", 'message 가 필요해요. 예) {"message": "오늘 날씨 어때?"}')
+    if len(message) > admin.CHAT_MAX_CHARS:
+        return _error(400, "bad_request", f"message 가 너무 길어요 (최대 {admin.CHAT_MAX_CHARS}자).")
+
+    if session in _busy:
+        return _error(409, "busy", "앞 질문에 아직 답하는 중이에요. 답이 오면 다시 보내 주세요.", session_id=session)
+
+    history = admin.chat_history(session)
+    _busy.add(session)
+    t0 = time.monotonic()
+    try:
+        # 항상 로그인한 사람 자신의 권한(u)으로만 답한다 — 요청 본문의 user/session_id 는 무시.
+        result = await asyncio.wait_for(
+            agent.chat(u, history, message, free_first=True, surface="web"),
+            timeout=admin.CHAT_TIMEOUT_SEC,
+        )
+    except asyncio.TimeoutError:
+        return _error(504, "timeout", "답이 오래 걸려서 멈췄어요. 질문을 조금 좁혀서 다시 보내 주세요.",
+                      session_id=session, elapsed_ms=int((time.monotonic() - t0) * 1000))
+    except agent.AgentError as e:
+        return _error(502, "agent_error", str(e), session_id=session,
+                      elapsed_ms=int((time.monotonic() - t0) * 1000))
+    except Exception as e:  # noqa: BLE001
+        log.exception("웹 채팅 답 실패")
+        return _error(500, "server_error", f"답하다가 문제가 생겼어요: {type(e).__name__}",
+                      session_id=session, elapsed_ms=int((time.monotonic() - t0) * 1000))
+    finally:
+        _busy.discard(session)
+
+    admin.chat_log(session, u.name, "user", message)
+    admin.chat_log(session, u.name, "bot", result.reply, result.engine)
+    return _json({
+        "ok": True,
+        "reply": result.reply,
+        "model": result.model,
+        "engine": result.engine,
+        "tools_used": result.tools_used,
+        "elapsed_ms": result.elapsed_ms,
+        "session_id": session,
+        "user": _public_user(u),
+    })
+
+
+# ---- 라우트 등록 -----------------------------------------------------------------
+
+
+def register(mcp) -> None:
+    mcp.custom_route("/chat", methods=["GET"])(chat_page)
+    mcp.custom_route("/chat/manifest.json", methods=["GET"])(chat_manifest)
+    mcp.custom_route("/chat/icon.svg", methods=["GET"])(chat_icon)
+    mcp.custom_route("/chat/style.css", methods=["GET"])(chat_css)
+    mcp.custom_route("/chat/app.js", methods=["GET"])(chat_js)
+    mcp.custom_route("/chat/sw.js", methods=["GET"])(chat_sw)
+    mcp.custom_route("/api/chat/login", methods=["POST"])(api_login)
+    mcp.custom_route("/api/chat/me", methods=["GET"])(api_me)
+    mcp.custom_route("/api/chat/logout", methods=["POST"])(api_logout)
+    mcp.custom_route("/api/chat/history", methods=["GET"])(api_history)
+    mcp.custom_route("/api/chat/message", methods=["POST", "DELETE"])(api_message)
