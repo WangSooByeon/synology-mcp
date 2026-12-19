@@ -2,7 +2,7 @@ mcp==2.3.0
 playwright==1.65.3
 httpx>=0.27
 trafilatura>=2.0
-beautifulsoup4>=4.12
+beautifulsoup4>=4.15.0
 lxml>=5.0
 uvicorn>=0.30
 youtube-transcript-api>=1.2,<2
