@@ -2,6 +2,7 @@
 services:
   naver-mcp:
     # GitHub Actions가 만들어 둔 이미지를 받아옵니다 (NAS에서 빌드할 필요 없음).
+    # 태그를 고정하려면 :latest 대신 :sha-<커밋> 이나 버전 태그로 바꾸세요 (README 보안 안내 참고)
     image: ghcr.io/wangsoobyeon/synology-mcp:latest
     pull_policy: always   # 빌드/시작할 때마다 최신 이미지 받기
     container_name: naver-mcp
@@ -9,8 +10,13 @@ services:
     # Chromium 자식 프로세스(좀비) 정리와 종료 시간 확보 (3GB 메모리 제한 환경에서 안정적)
     init: true
     stop_grace_period: 30s
+    # 역방향 프록시만 쓰면 .env 에 MCP_BIND=127.0.0.1 로 두는 게 안전해요.
     ports:
-      - "8765:8000"
+      - "${MCP_BIND:-0.0.0.0}:8765:8000"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     env_file: .env
     shm_size: "1gb"
     mem_limit: 3g

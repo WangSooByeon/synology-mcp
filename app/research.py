@@ -39,6 +39,9 @@ async def gather(
     max_sources: int = 8,
     include_sponsored: bool = False,
 ) -> dict:
+    from . import quota
+
+    quota.check_and_count("research")  # 한도 초과 시 QuotaError (호출한 쪽에서 안내)
     errors: list[str] = []
     tasks = {
         "blog": _safe(naver.search("blog", query, 20), "네이버 블로그 검색", errors),

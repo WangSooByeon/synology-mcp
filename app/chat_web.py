@@ -33,6 +33,7 @@ from starlette.responses import HTMLResponse, JSONResponse, Response
 
 from . import admin, agent, db, users
 from .config import settings
+from .ratelimit import LoginLimiter, client_ip
 
 log = logging.getLogger(__name__)
 
@@ -43,7 +44,8 @@ LOGIN_FAIL_LIMIT = 10           # 10분 안에 이만큼 실패하면 잠시 막
 LOGIN_FAIL_WINDOW = 600.0
 
 _sessions: dict[str, tuple[str, float]] = {}   # 세션 토큰 → (사용자 이름, 만료 시각)
-_fails: dict[str, list[float]] = {}
+_limiter = LoginLimiter(limit=LOGIN_FAIL_LIMIT, window=LOGIN_FAIL_WINDOW)
+_fails = _limiter  # 하위 호환 별칭 (clear() 로 초기화 가능)
 _busy: set[str] = set()                         # 지금 답을 만드는 중인 세션(web:<이름>)
 
 PUBLIC_HEADERS = {
@@ -67,7 +69,7 @@ STATIC_HEADERS = {**PUBLIC_HEADERS, "Cache-Control": "no-cache"}
 
 
 def _ip(request: Request) -> str:
-    return request.headers.get("x-forwarded-for", request.client.host if request.client else "?").split(",")[0].strip()
+    return client_ip(request)
 
 
 def _purge() -> None:
@@ -664,17 +666,17 @@ async def api_login(request: Request) -> Response:
     if not _wants_json(request):
         return _error(415, "unsupported_media_type", "Content-Type: application/json 으로 보내 주세요.")
     ip = _ip(request)
-    now = time.time()
-    q = [t for t in _fails.get(ip, []) if now - t < LOGIN_FAIL_WINDOW]
-    _fails[ip] = q
-    if len(q) >= LOGIN_FAIL_LIMIT:
-        return _error(429, "too_many_attempts", "로그인 실패가 너무 많아요. 10분 뒤에 다시 해 주세요.")
+    wait = _limiter.retry_after(ip)
+    if wait > 0:
+        return _error(429, "too_many_attempts", "로그인 실패가 너무 많아요. 잠시 뒤에 다시 해 주세요.",
+                      retry_after=int(wait) + 1)
 
     body, good = await _read_json(request)
     if not good or not isinstance(body, dict):
         return _error(400, "bad_request", "JSON 본문이 올바르지 않아요.")
 
     u: users.User | None = None
+    account = ""
     token = body.get("token")
     if isinstance(token, str) and token.strip():
         given = token.strip()
@@ -687,15 +689,19 @@ async def api_login(request: Request) -> Response:
     else:
         username = body.get("username", body.get("id", ""))
         password = body.get("password", "")
+        account = username.strip() if isinstance(username, str) else ""
+        if account and _limiter.is_blocked(ip, account):
+            return _error(429, "too_many_attempts", "로그인 실패가 너무 많아요. 잠시 뒤에 다시 해 주세요.")
         if not isinstance(username, str) or not isinstance(password, str) or not username.strip() or not password:
-            q.append(now)
+            _limiter.record_failure(ip, account)
             return _error(400, "bad_request", "아이디와 비밀번호를 모두 입력해 주세요.")
         u = users.login(username, password)
         err_msg = "아이디 또는 비밀번호가 맞지 않아요."
 
     if u is None or u.active is False:
-        q.append(now)
+        _limiter.record_failure(ip, account)
         return _error(401, "invalid_credentials", err_msg)
+    _limiter.record_success(ip, account)
 
     resp = _json({"ok": True, "user": _public_user(u)})
     _new_session(request, u, resp)

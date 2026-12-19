@@ -214,6 +214,12 @@ async def ask(prompt: str, system: str = "", model: str = "", google_search: boo
               max_tokens: int = 4096) -> dict:
     if not configured():
         raise GeminiError("GEMINI_API_KEY가 설정되지 않았어요. README의 '제미니 연결'을 보고 키를 넣어 주세요.")
+    from . import quota
+
+    try:
+        quota.check_and_count("gemini")
+    except quota.QuotaError as e:
+        raise GeminiError(str(e)) from e
     body = _request_body(prompt, system, google_search, max_tokens)
     async with httpx.AsyncClient(timeout=180) as client:
         wanted = (model or settings.gemini_model or "auto").strip()

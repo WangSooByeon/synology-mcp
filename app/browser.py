@@ -5,14 +5,17 @@ from __future__ import annotations
 import asyncio
 import logging
 from contextlib import asynccontextmanager
+from urllib.parse import urlsplit
 
 from playwright.async_api import Browser, Playwright, async_playwright
 
+from . import urlguard
 from .config import settings
 
 log = logging.getLogger(__name__)
 
 _BLOCKED = {"image", "media", "font"}
+MAX_HTML_CHARS = 5_000_000  # get_html이 돌려주는 HTML 상한 (메모리 보호)
 MOBILE_UA = (
     "Mozilla/5.0 (Linux; Android 16; SM-S921N) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
@@ -32,6 +35,32 @@ _LAUNCH_ARGS = [
     "--no-first-run",
     "--renderer-process-limit=4",  # 탭이 많아도 렌더러 프로세스는 4개까지만
 ]
+
+
+def _make_route(block_assets: bool):
+    """요청 가로채기: (선택) 무거운 자원 차단 + 집 안 네트워크(사설망) 요청은 항상 차단.
+
+    쿠키를 쓰는 네이버 로그인 경로에서도 사설망 차단은 그대로 적용된다.
+    네이버 주소(*.naver.com)만 여는 검사는 호출한 쪽(extract.read)이 따로 한다.
+    """
+
+    async def _route(route) -> None:
+        req = route.request
+        if block_assets and req.resource_type in _BLOCKED:
+            await route.abort()
+            return
+        parts = urlsplit(req.url)
+        if parts.scheme in ("http", "https", "ws", "wss"):
+            try:
+                blocked = await asyncio.to_thread(urlguard.host_blocked, parts.hostname or "")
+            except Exception:  # noqa: BLE001 - 검사 자체가 실패하면 막는 쪽으로
+                blocked = True
+            if blocked:
+                await route.abort("blockedbyclient")
+                return
+        await route.continue_()
+
+    return _route
 
 
 class BrowserPool:
@@ -99,13 +128,8 @@ class BrowserPool:
             try:
                 if cookies:
                     await ctx.add_cookies(cookies)
-                if block_assets:
-                    await ctx.route(
-                        "**/*",
-                        lambda route: route.abort()
-                        if route.request.resource_type in _BLOCKED
-                        else route.continue_(),
-                    )
+                # 사설망 차단은 쿠키 유무와 상관없이 항상, 자원 차단은 block_assets일 때만
+                await ctx.route("**/*", _make_route(block_assets))
                 pg = await ctx.new_page()
                 pg.set_default_timeout(settings.page_timeout_ms)
                 yield pg
@@ -117,7 +141,12 @@ class BrowserPool:
 
     async def get_html(self, url: str, wait_selector: str | None = None, cookies: list[dict] | None = None,
                        settle_ms: int = 0) -> tuple[str, str]:
-        """URL을 열어 (최종 URL, HTML)을 돌려준다. cookies 를 주면 그 로그인 상태로 연다."""
+        """URL을 열어 (최종 URL, HTML)을 돌려준다. cookies 를 주면 그 로그인 상태로 연다.
+
+        열기 전에 공인 주소인지 검사하고(urlguard), 페이지 안의 하위 요청·리다이렉트도
+        route에서 사설망이면 차단한다. HTML은 MAX_HTML_CHARS까지만 돌려준다.
+        """
+        await urlguard.check_url_async(url)
         async with self.page(cookies=cookies, block_assets=not cookies) as page:
             await page.goto(url, wait_until="domcontentloaded", timeout=settings.page_timeout_ms)
             if settle_ms:
@@ -132,7 +161,11 @@ class BrowserPool:
                     await page.wait_for_load_state("networkidle", timeout=4000)
                 except Exception:  # noqa: BLE001
                     pass
-            return page.url, await page.content()
+            final = page.url
+            if urlsplit(final).scheme in ("http", "https"):
+                await urlguard.check_url_async(final)  # 리다이렉트로 사설망에 닿았으면 여기서도 차단
+            html = await page.content()
+            return final, html[:MAX_HTML_CHARS]
 
     async def close(self) -> None:
         browser, pw = self._browser, self._pw

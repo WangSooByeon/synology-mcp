@@ -3,7 +3,7 @@ import http.server
 import threading
 from functools import partial
 
-from app import naver, research, websearch
+from app import naver, research, urlguard, websearch
 
 ARTICLE = "<html><head><meta charset='utf-8'><title>{t}</title></head><body><article><h1>{t}</h1>{body}</article></body></html>"
 GOOD = "".join(f"<p>{i}번째 문단: 내돈내산 후기입니다. 흡입력이 좋고 소음이 적은 편이며, 단점은 문턱을 {i}cm 이상 잘 못 넘는다는 점입니다.</p>" for i in range(6))
@@ -31,6 +31,8 @@ def _serve(tmp_path):
 def test_research_filters_sponsored(tmp_path, monkeypatch):
     srv, base, srv2, alt = _serve(tmp_path)
     monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+    # 테스트용 로컬 서버(127.0.0.1)는 SSRF 가드가 막으므로 이 테스트에서만 허용
+    monkeypatch.setattr(urlguard, "host_blocked", lambda host: False)
 
     async def fake_naver(kind, q, n=10, sort="sim"):
         if kind == "blog":

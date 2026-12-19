@@ -20,6 +20,13 @@ def _int(name: str, default: int) -> int:
         return default
 
 
+def _bool(name: str, default: bool = False) -> bool:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in ("1", "true", "yes")
+
+
 @dataclass(frozen=True)
 class Settings:
     # MCP 접속 비밀 키. 설정하면 /mcp/<키> 경로 또는 Authorization: Bearer <키> 로만 접속 가능.
@@ -32,6 +39,11 @@ class Settings:
     host: str = field(default_factory=lambda: os.environ.get("MCP_HOST", "0.0.0.0"))
     port: int = field(default_factory=lambda: _int("MCP_PORT", 8000))
     transport: str = field(default_factory=lambda: os.environ.get("MCP_TRANSPORT", "http"))
+    # 인증 수단이 없을 때 HTTP 기동을 거부한다. 로컬 테스트 등에서만 ALLOW_NO_AUTH=1 로 허용.
+    allow_no_auth: bool = field(default_factory=lambda: _bool("ALLOW_NO_AUTH"))
+    # X-Forwarded-For 를 믿을 역방향 프록시의 IP/CIDR (쉼표 구분, 예: "127.0.0.1,172.17.0.0/16").
+    # 비워 두면 프록시 헤더를 전혀 신뢰하지 않는다.
+    trusted_proxies: str = field(default_factory=lambda: os.environ.get("TRUSTED_PROXIES", "").strip())
 
     # 네이버 검색 API (https://developers.naver.com 에서 무료 발급). 없으면 브라우저로 검색 화면을 읽음.
     naver_client_id: str = field(default_factory=lambda: os.environ.get("NAVER_CLIENT_ID", "").strip())
@@ -116,12 +128,27 @@ class Settings:
     dsm_verify_ssl: bool = field(
         default_factory=lambda: os.environ.get("DSM_VERIFY_SSL", "false").lower() in ("1", "true", "yes")
     )
+    # DSM 인증서의 SHA-256 지문(선택). 자체 서명 인증서를 쓸 때 이 지문과 맞는지만 확인하는 용도.
+    dsm_cert_fingerprint: str = field(
+        default_factory=lambda: os.environ.get("DSM_CERT_FINGERPRINT", "").strip()
+    )
 
     # ---- 관리 HTTP API (/api/admin/...): 피클 미니앱 대시보드용 ----
     # 비워 두면 관리 API가 꺼져요 (503). Authorization: Bearer <이 값> 으로만 호출할 수 있어요.
     admin_api_token: str = field(default_factory=lambda: os.environ.get("ADMIN_API_TOKEN", "").strip())
-    # 피클 미니앱처럼 다른 주소에서 브라우저로 부를 때 허용할 Origin. 쉼표로 여러 개, "*"는 전부 허용.
-    admin_cors_origins: str = field(default_factory=lambda: os.environ.get("ADMIN_CORS_ORIGINS", "*").strip() or "*")
+    # 피클 미니앱처럼 다른 주소에서 브라우저로 부를 때 허용할 Origin. 쉼표로 여러 개.
+    # 기본값은 비어 있음(CORS 허용 안 함). 필요할 때만 명시적으로 넣고, "*"는 전부 허용이라 비권장.
+    admin_cors_origins: str = field(default_factory=lambda: os.environ.get("ADMIN_CORS_ORIGINS", "").strip())
+
+    @property
+    def oauth_configured(self) -> bool:
+        """OAuth 로그인(OWNER_PASSWORD + PUBLIC_URL)이 켜지는 조건."""
+        return bool(self.public_url and self.owner_password)
+
+    @property
+    def has_http_auth(self) -> bool:
+        """HTTP 모드에서 쓸 수 있는 인증 수단이 하나라도 있는지."""
+        return self.oauth_configured or bool(self.auth_token)
 
     @property
     def has_naver_api(self) -> bool:

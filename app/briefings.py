@@ -212,7 +212,7 @@ async def collect_market(parts: list[str]) -> str:
                                                          "fluctuationsRatio", "marketStatus", "localTradedAt"))
                 dis = await _get_json(c, f"{STOCK}/api/stock/{code}/disclosure?pageSize=3&page=1")
                 if isinstance(dis, list) and dis:
-                    lines.append(f"  공시: " + " / ".join(
+                    lines.append("  공시: " + " / ".join(
                         f"{x.get('title', '')} ({x.get('datetime', '')[:10]})" for x in dis[:3] if isinstance(x, dict)))
         if "gold" in parts:
             for code, label in (("M04020000", "KRX 금 1g(원)"), ("GCcv1", "COMEX 금(달러/온스)")):

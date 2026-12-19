@@ -88,7 +88,7 @@ async def send(title: str, body: str, url: str = "", user: str = "owner", kakao:
                     },
                 )
                 ok = ok or r.is_success
-            except Exception as e:  # noqa: BLE001
+            except httpx.HTTPError as e:
                 log.warning("텔레그램 알림 실패: %s: %s", type(e).__name__, e)
         if ntfy_url:
             try:
@@ -99,7 +99,7 @@ async def send(title: str, body: str, url: str = "", user: str = "owner", kakao:
                     payload["click"] = url
                 r = await c.post(f"{u.scheme}://{u.netloc}/", json=payload)
                 ok = ok or r.is_success
-            except Exception as e:  # noqa: BLE001
+            except httpx.HTTPError as e:
                 log.warning("ntfy 알림 실패: %s", e)
     return ok
 

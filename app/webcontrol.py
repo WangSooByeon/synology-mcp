@@ -10,18 +10,16 @@
 from __future__ import annotations
 
 import asyncio
-import functools
-import ipaddress
 import logging
 import re
 import secrets
-import socket
 import time
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
 from .browser import pool
 from .text import truncate
+from .urlguard import host_blocked  # noqa: F401  (기존 import 호환: webcontrol.host_blocked)
 
 log = logging.getLogger(__name__)
 
@@ -46,28 +44,7 @@ class WebError(Exception):
 
 
 # ---- 주소 검사 (집 안 네트워크 차단) -----------------------------------------
-
-
-@functools.lru_cache(maxsize=512)
-def _resolves_private(host: str) -> bool:
-    try:
-        infos = socket.getaddrinfo(host, None)
-    except OSError:
-        return False  # 못 찾는 주소는 어차피 안 열린다
-    return any(not ipaddress.ip_address(i[4][0].split("%")[0]).is_global for i in infos)
-
-
-def host_blocked(host: str) -> bool:
-    h = (host or "").strip("[]").lower().rstrip(".")
-    if not h or h == "localhost" or h.endswith((".localhost", ".local", ".lan", ".internal", ".home.arpa")):
-        return True
-    try:
-        return not ipaddress.ip_address(h).is_global
-    except ValueError:
-        pass
-    if "." not in h:  # 'nas', 'router' 같은 집 안 이름
-        return True
-    return _resolves_private(h)
+# 실제 검사는 app/urlguard.py 공용 모듈이 한다 (host_blocked는 위에서 가져옴).
 
 
 def check_url(url: str) -> str:
@@ -396,7 +373,7 @@ async def snapshot(s: Session, show: str = "both", find: str = "", max_items: in
         text = snap["text"].strip()
         if words:
             lines = text.split("\n")
-            text = "\n".join(l for l in lines if any(w in l.lower() for w in words))
+            text = "\n".join(line for line in lines if any(w in line.lower() for w in words))
         if text:
             cut = len(text) > max_chars
             out += ["", "## 페이지 글", text[:max_chars] + (f"\n…(전체 {len(text):,}자 중 앞부분, browser_act read 로 더 보기)" if cut else "")]

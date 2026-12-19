@@ -11,8 +11,7 @@ import logging
 from typing import Literal
 
 from starlette.requests import Request
-from starlette.responses import JSONResponse, PlainTextResponse
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.responses import JSONResponse
 
 from mcp.server.mcpserver import MCPServer
 from mcp_types import ToolAnnotations
@@ -27,6 +26,46 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 log = logging.getLogger("naver-mcp")
 
 OAUTH = bool(settings.public_url and settings.owner_password)
+
+
+def ensure_http_auth() -> None:
+    """무인증 fail-open 차단: HTTP 모드에서 인증 수단이 없으면 기동을 거부한다.
+
+    인증 수단은 OAuth 로그인(OWNER_PASSWORD + PUBLIC_URL) 또는 MCP_AUTH_TOKEN.
+    stdio 모드는 로컬 프로세스 통신이라 예외다. ALLOW_NO_AUTH=1 일 때만
+    경고를 남기고 허용한다(로컬 테스트용).
+    """
+    if (settings.transport or "").strip().lower() == "stdio":
+        return
+    if settings.has_http_auth:
+        return
+    if settings.allow_no_auth:
+        log.warning(
+            "ALLOW_NO_AUTH=1: 인증 수단 없이 HTTP 서버를 시작해요. "
+            "누구나 접속할 수 있으니 외부에 공개하지 마세요."
+        )
+        return
+    raise SystemExit(
+        "인증 수단이 없어 HTTP 서버를 시작하지 않아요. "
+        ".env 에 OWNER_PASSWORD 와 PUBLIC_URL(OAuth 로그인) 또는 MCP_AUTH_TOKEN(비밀키)을 설정하세요. "
+        "로컬 테스트에서만 ALLOW_NO_AUTH=1 로 무인증 실행을 허용할 수 있어요."
+    )
+
+
+def _forwarded_allow_ips() -> str:
+    """uvicorn forwarded_allow_ips 값: TRUSTED_PROXIES 의 유효 항목만.
+
+    비어 있으면 프록시 헤더를 신뢰하지 않는다(main 에서 proxy_headers=False).
+    역방향 프록시 뒤에서는 TRUSTED_PROXIES 에 프록시 IP/CIDR(예: 127.0.0.1,
+    도커 브리지 대역)을 넣어야 실제 클라이언트 IP가 로그인 제한에 쓰인다.
+    PUBLIC_URL 기반 OAuth 주소는 이 설정과 무관하게 그대로 동작한다.
+    """
+    from .ratelimit import invalid_trusted_proxies, trusted_proxy_entries
+
+    bad = invalid_trusted_proxies()
+    if bad:
+        log.warning("TRUSTED_PROXIES 중 IP/CIDR 로 읽을 수 없는 항목을 무시해요: %s", ", ".join(bad))
+    return ",".join(trusted_proxy_entries())
 
 _auth_kwargs: dict = {}
 if OAUTH:
@@ -72,7 +111,16 @@ def needs(perm: str):
                 users.require(perm)
             except PermissionError as e:
                 return f"🔒 {e}"
-            out = await fn(*a, **kw)
+            try:
+                out = await fn(*a, **kw)
+            except Exception:
+                from . import db
+
+                db.audit(users.me().name, fn.__name__, ok=False)
+                raise
+            from . import db
+
+            db.audit(users.me().name, fn.__name__, ok=True)
             return _with_alert_badge(out)
 
         return wrapper
@@ -632,9 +680,10 @@ async def price_watch_remove(watch_id: int) -> str:
 # ---- NAS 파일 -----------------------------------------------------------------
 
 
-def _nas(fn, *a, **kw) -> str:
+async def _nas(fn, *a, **kw) -> str:
+    """동기 파일 작업을 스레드로 보내 이벤트 루프를 막지 않는다."""
     try:
-        return fn(*a, **kw)
+        return await asyncio.to_thread(fn, *a, **kw)
     except nasfiles.NasError as e:
         return f"❌ {e}"
 
@@ -658,9 +707,7 @@ async def nas_find_files(keyword: str, folder: str = "", ext: str = "", modified
         more = " (더 있을 수 있어요)" if r["truncated"] else ""
         return f"{len(r['results'])}개 찾음{more}\n" + nasfiles.fmt(r["results"])
 
-    import asyncio as _a
-
-    return await _a.to_thread(_nas, run)
+    return await _nas(run)
 
 
 @mcp.tool()
@@ -671,7 +718,7 @@ async def nas_list_folder(folder: str = "") -> str:
     Args:
         folder: 폴더 경로 (비우면 연결된 최상위 폴더)
     """
-    return _nas(lambda: nasfiles.fmt(nasfiles.list_dir(folder)) or "(빈 폴더)")
+    return await _nas(lambda: nasfiles.fmt(nasfiles.list_dir(folder)) or "(빈 폴더)")
 
 
 @mcp.tool()
@@ -683,7 +730,7 @@ async def nas_read_file(path: str, max_chars: int = 20000) -> str:
         path: 파일 경로 (nas_find_files 결과 그대로)
         max_chars: 최대 글자 수
     """
-    return _nas(nasfiles.read_text, path, max(500, min(max_chars, 100000)))
+    return await _nas(nasfiles.read_text, path, max(500, min(max_chars, 100000)))
 
 
 @mcp.tool()
@@ -699,7 +746,7 @@ async def nas_save_note(filename: str, content: str, subfolder: str = "") -> str
     def run():
         return f"저장했어요: {nasfiles.save(filename, content, subfolder)}"
 
-    return _nas(run)
+    return await _nas(run)
 
 
 @mcp.tool()
@@ -733,6 +780,19 @@ async def nas_download_status() -> str:
     return "\n".join(downloads.fmt(j) for j in js) if js else "받는 중이거나 받은 파일이 없어요."
 
 
+@mcp.tool()
+@needs("nas_files")
+async def nas_download_cancel(job_id: int) -> str:
+    """진행 중인 다운로드를 취소합니다.
+
+    Args:
+        job_id: nas_download_status 에 보이는 #번호
+    """
+    from . import downloads
+
+    return "취소했어요." if await downloads.cancel(job_id) else "그 번호의 진행 중인 다운로드가 없어요."
+
+
 # ---- 옵시디언 보관함 -------------------------------------------------------------
 
 
@@ -745,7 +805,7 @@ async def obsidian_search(query: str, limit: int = 20) -> str:
         query: 찾을 단어 (여러 단어면 모두 들어간 노트)
         limit: 최대 개수
     """
-    return _nas(lambda: obsidian.fmt_search(obsidian.search(query, max(1, min(limit, 50)))))
+    return await _nas(lambda: obsidian.fmt_search(obsidian.search(query, max(1, min(limit, 50)))))
 
 
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
@@ -757,7 +817,7 @@ async def obsidian_list(folder: str = "", limit: int = 50) -> str:
         folder: 보관함 안의 하위 폴더 (비우면 전체)
         limit: 최대 개수
     """
-    return _nas(lambda: obsidian.fmt_list(obsidian.list_notes(folder, max(1, min(limit, 300)))))
+    return await _nas(lambda: obsidian.fmt_list(obsidian.list_notes(folder, max(1, min(limit, 300)))))
 
 
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
@@ -769,7 +829,7 @@ async def obsidian_read(note: str, max_chars: int = 20000) -> str:
         note: 노트 이름 (예: "진행 기록" 또는 "[[진행 기록]]")
         max_chars: 최대 글자 수
     """
-    return _nas(obsidian.read, note, max(500, min(max_chars, 100000)))
+    return await _nas(obsidian.read, note, max(500, min(max_chars, 100000)))
 
 
 @mcp.tool()
@@ -785,7 +845,7 @@ async def obsidian_write(note: str, content: str, mode: str = "append", folder: 
         mode: append(끝에 덧붙이기, 기본) / new(새 노트) / replace(통째로 바꾸기, 이전 내용은 .trash에 보관)
         folder: 새 노트를 만들 하위 폴더 (선택)
     """
-    return _nas(obsidian.write, note, content, mode, folder)
+    return await _nas(obsidian.write, note, content, mode, folder)
 
 
 # ---- NAS 상태 -----------------------------------------------------------------
@@ -2054,82 +2114,8 @@ mcp.custom_route("/kakao/skill/{secret}", methods=["POST"])(_kskill)
 
 @mcp.custom_route("/health", methods=["GET"])
 async def health(_: Request):
-    return JSONResponse({"ok": True, "naver_api": settings.has_naver_api, "gemini": bool(settings.gemini_api_key),
-                         "tavily": bool(settings.tavily_api_key), "kakao": bool(settings.kakao_rest_key),
-                         "openrouter": bool(settings.openrouter_api_key), "anthropic": bool(settings.anthropic_api_key),
-                         "kakao_bot": bool(settings.kakao_skill_secret)})
-
-
-class SecretPathAuth:
-    """인증 앞단.
-
-    - /mcp/<비밀키> 주소는 Authorization: Bearer <비밀키> 로 바꿔서 넘긴다 (예전 방식 지원).
-    - OAuth가 켜져 있으면 나머지 확인(401 → 로그인 화면)은 MCP SDK가 한다.
-    - OAuth가 꺼져 있으면 여기서 비밀키를 확인하고, 틀리면 404.
-    """
-
-    def __init__(self, app: ASGIApp, mcp_path: str = "/mcp") -> None:
-        self.app = app
-        self.mcp_path = mcp_path
-
-    async def _metadata_with_cimd(self, scope: Scope, receive: Receive, send: Send) -> None:
-        """인증 서버 정보에 CIMD 지원 표시를 덧붙인다 (Claude 커넥터의 기본 방식)."""
-        import json as _json
-
-        start: dict = {}
-        chunks: list[bytes] = []
-
-        async def capture(msg):
-            if msg["type"] == "http.response.start":
-                start.update(msg)
-            elif msg["type"] == "http.response.body":
-                chunks.append(msg.get("body", b""))
-
-        await self.app(scope, receive, capture)
-        body = b"".join(chunks)
-        try:
-            d = _json.loads(body)
-            d["client_id_metadata_document_supported"] = True
-            methods = d.get("token_endpoint_auth_methods_supported") or []
-            if "none" not in methods:
-                d["token_endpoint_auth_methods_supported"] = methods + ["none"]
-            body = _json.dumps(d).encode()
-        except ValueError:
-            pass
-        headers = [(k, v) for k, v in start.get("headers", []) if k.lower() != b"content-length"]
-        headers.append((b"content-length", str(len(body)).encode()))
-        await send({"type": "http.response.start", "status": start.get("status", 200), "headers": headers})
-        await send({"type": "http.response.body", "body": body})
-
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http":
-            return await self.app(scope, receive, send)
-        path: str = scope["path"].rstrip("/") or "/"
-        headers = list(scope.get("headers") or [])
-        prefix = self.mcp_path + "/"
-        if path.startswith(prefix):
-            token = path[len(prefix):]
-            headers = [(k, v) for k, v in headers if k != b"authorization"]
-            headers.append((b"authorization", f"Bearer {token}".encode()))
-            scope = dict(scope, path=self.mcp_path, raw_path=self.mcp_path.encode(), headers=headers)
-            path = self.mcp_path
-        if OAUTH:
-            if path == "/.well-known/oauth-authorization-server":
-                return await self._metadata_with_cimd(scope, receive, send)
-            return await self.app(scope, receive, send)
-
-        # ---- OAuth 꺼짐: 비밀키 방식만 ----
-        if path != self.mcp_path or not settings.auth_token:
-            return await self.app(scope, receive, send)
-        auth = dict(scope.get("headers") or []).get(b"authorization", b"").decode()
-        user = users.by_token(auth[7:].strip()) if auth.lower().startswith("bearer ") else None
-        if not user:
-            return await PlainTextResponse("Not Found", status_code=404)(scope, receive, send)
-        tok = users.current.set(user)
-        try:
-            return await self.app(scope, receive, send)
-        finally:
-            users.current.reset(tok)
+    # 무인증으로 열리는 주소라 설정·연동 여부는 내보내지 않는다.
+    return JSONResponse({"ok": True})
 
 
 def build_app():
@@ -2166,18 +2152,31 @@ def build_app():
     if OAUTH:
         log.info("로그인(OAuth) 사용: %s/mcp", settings.public_url)
     elif not settings.auth_token:
-        log.warning("MCP_AUTH_TOKEN과 OWNER_PASSWORD가 모두 비어 있어요! 외부에 공개하기 전에 꼭 설정하세요.")
-    return SecretPathAuth(app)
+        # 실제 기동 거부/허용 판단은 main() 의 ensure_http_auth() 가 한다.
+        log.warning("인증 수단이 없어요. HTTP 기동은 거부되며, ALLOW_NO_AUTH=1 일 때만 경고와 함께 허용돼요.")
+    from .auth_middleware import SecretPathAuth
+
+    return SecretPathAuth(app, oauth=OAUTH)
 
 
 def main() -> None:
     if settings.transport == "stdio":
         mcp.run("stdio")
         return
+    ensure_http_auth()
     import uvicorn
 
-    log.info("MCP 서버 시작: http://%s:%s/mcp/<MCP_AUTH_TOKEN>", settings.host, settings.port)
-    uvicorn.run(build_app(), host=settings.host, port=settings.port, proxy_headers=True, forwarded_allow_ips="*")
+    # 프록시 헤더는 TRUSTED_PROXIES 에 적힌 프록시에서 온 것만 믿는다.
+    # 미설정이면 proxy_headers 자체를 꺼서 X-Forwarded-For 위조를 막는다.
+    forwarded = _forwarded_allow_ips()
+    log.info("MCP 서버 시작: http://%s:%s/mcp", settings.host, settings.port)
+    uvicorn.run(
+        build_app(),
+        host=settings.host,
+        port=settings.port,
+        proxy_headers=bool(forwarded),
+        forwarded_allow_ips=forwarded or "127.0.0.1",
+    )
 
 
 if __name__ == "__main__":

@@ -11,6 +11,7 @@ import httpx
 import trafilatura
 from bs4 import BeautifulSoup
 
+from . import urlguard
 from .browser import pool
 from .config import settings
 from .text import clean_text, sponsorship
@@ -18,6 +19,7 @@ from .text import clean_text, sponsorship
 log = logging.getLogger(__name__)
 
 MIN_TEXT = 300  # 이보다 짧으면 브라우저로 다시 시도
+MAX_HTML_BYTES = 5 * 1024 * 1024  # HTTP로 읽는 HTML 상한 (스트리밍으로 중단)
 
 _BLOG_PATH = re.compile(r"^/([A-Za-z0-9_\-]+)/(\d{6,})")
 # 네이버 블로그 본문 컨테이너 (스마트에디터 ONE / 2.0 / 구버전)
@@ -82,17 +84,22 @@ def _extract(url: str, html: str) -> dict:
     return {"title": title, "date": date, "text": text}
 
 
-async def _http_get(url: str) -> tuple[str, str] | None:
+async def _http_get(url: str, transport: httpx.AsyncBaseTransport | None = None) -> tuple[str, str] | None:
+    """공인 주소만, 리다이렉트 단계마다 재검사하며, MAX_HTML_BYTES까지만 읽는다.
+
+    사설망 주소·상한 초과·실패면 None (호출한 쪽이 브라우저로 넘어가며 거기서 다시 막힌다).
+    """
     try:
         async with httpx.AsyncClient(
             timeout=10,
-            follow_redirects=True,
+            follow_redirects=False,  # 리다이렉트는 urlguard가 단계마다 검사하며 따라간다
+            transport=transport,
             headers={"User-Agent": settings.user_agent, "Accept-Language": "ko-KR,ko;q=0.9"},
-        ) as c:
-            r = await c.get(url)
+        ) as c, urlguard.guarded_stream(c, url) as r:
             if r.status_code >= 400 or "html" not in r.headers.get("content-type", "html"):
                 return None
-            return str(r.url), r.text
+            data = await urlguard.read_capped(r, MAX_HTML_BYTES)
+            return str(r.url), data.decode(r.encoding or "utf-8", errors="replace")
     except Exception as e:  # noqa: BLE001
         log.debug("http get 실패 %s: %s", url, e)
         return None

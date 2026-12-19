@@ -20,11 +20,13 @@ from starlette.responses import HTMLResponse, RedirectResponse, Response
 from . import obsidian, users
 from .config import settings
 from .nasfiles import NasError
+from .ratelimit import LoginLimiter, client_ip
 
 COOKIE = "notes_session"
 SESSION_DAYS = 30
 _sessions: dict[str, tuple[str, float, str]] = {}  # 토큰 → (사용자, 만료, csrf)
-_fails: dict[str, list[float]] = {}
+_limiter = LoginLimiter(limit=10, window=600.0)
+_fails = _limiter  # 하위 호환 별칭 (clear() 로 초기화 가능)
 _md = MarkdownIt("commonmark", {"html": False, "linkify": False}).enable("table").enable("strikethrough")
 _WIKI = re.compile(r"\[\[([^\[\]|#]+)(?:#[^\[\]|]*)?(?:\|([^\[\]]+))?\]\]")
 _TASK = re.compile(r"<li>\[( |x|X)\] ")
@@ -87,7 +89,7 @@ def render(text: str) -> str:
 
 
 def _ip(request: Request) -> str:
-    return request.headers.get("x-forwarded-for", request.client.host if request.client else "?").split(",")[0].strip()
+    return client_ip(request)
 
 
 def _user(request: Request):
@@ -124,17 +126,22 @@ def _login_page(error: str = "", status: int = 200) -> HTMLResponse:
 async def notes_login(request: Request) -> Response:
     ip = _ip(request)
     now = time.time()
-    q = [t for t in _fails.get(ip, []) if now - t < 600]
-    _fails[ip] = q
-    if len(q) >= 10:
-        return _login_page("로그인 실패가 너무 많아요. 10분 뒤에 다시 해 주세요.", 429)
+    if _limiter.is_blocked(ip):
+        return _login_page("로그인 실패가 너무 많아요. 잠시 뒤에 다시 해 주세요.", 429)
     form = await request.form()
-    u = users.login(str(form.get("username", "")), str(form.get("password", "")))
+    username = str(form.get("username", ""))
+    if _limiter.is_blocked(ip, username):
+        return _login_page("로그인 실패가 너무 많아요. 잠시 뒤에 다시 해 주세요.", 429)
+    u = users.login(username, str(form.get("password", "")))
     if not u:
-        q.append(now)
+        _limiter.record_failure(ip, username)
         return _login_page("아이디 또는 비밀번호가 맞지 않아요.", 401)
+    _limiter.record_success(ip, username)
     if not u.can("notes"):
         return _login_page("이 계정은 노트 권한이 없어요. 주인에게 노트 권한을 부탁하세요.", 403)
+    for _tok, _s in list(_sessions.items()):  # 만료 세션 주기 정리
+        if _s[1] < now:
+            _sessions.pop(_tok, None)
     tok = secrets.token_urlsafe(32)
     _sessions[tok] = (u.name, now + SESSION_DAYS * 86400, secrets.token_urlsafe(16))
     r = RedirectResponse("/notes", status_code=303)

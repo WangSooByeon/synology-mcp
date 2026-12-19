@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import sqlite3
 import threading
+import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from .config import settings
@@ -54,6 +56,22 @@ CREATE TABLE IF NOT EXISTS alerts (
     read INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS alerts_u ON alerts(user, read, ts);
+CREATE TABLE IF NOT EXISTS audit_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts REAL NOT NULL,
+    user TEXT NOT NULL,
+    tool TEXT NOT NULL,
+    ok INTEGER NOT NULL DEFAULT 1,
+    detail TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS audit_log_ts ON audit_log(ts);
+CREATE TABLE IF NOT EXISTS daily_usage (
+    day TEXT NOT NULL,
+    user TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    calls INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (day, user, kind)
+);
 """
 
 
@@ -84,6 +102,8 @@ def conn() -> sqlite3.Connection:
             c = sqlite3.connect(_path(), check_same_thread=False, isolation_level=None)
             c.row_factory = sqlite3.Row
             c.execute("PRAGMA journal_mode=WAL")
+            c.execute("PRAGMA busy_timeout=5000")
+            c.execute("PRAGMA foreign_keys=ON")
             c.executescript(SCHEMA)
             _migrate(c)
             try:
@@ -115,3 +135,44 @@ def reset_for_tests() -> None:
         if _conn is not None:
             _conn.close()
         _conn = None
+
+
+_write_lock = threading.RLock()
+
+
+@contextmanager
+def write_tx():
+    """다단계 쓰기를 한 덩어리로. 같은 프로세스 안에서는 쓰기 락으로 직렬화하고,
+    다른 프로세스와는 busy_timeout 이 기다려 준다."""
+    with _write_lock:
+        c = conn()
+        c.execute("BEGIN IMMEDIATE")
+        try:
+            yield c
+        except BaseException:
+            c.execute("ROLLBACK")
+            raise
+        else:
+            c.execute("COMMIT")
+
+
+def audit(user: str, tool: str, ok: bool = True, detail: str = "") -> None:
+    """누가 어떤 도구를 썼는지 기록 (실패해도 도구 실행을 막지 않음)."""
+    try:
+        with _write_lock:
+            conn().execute(
+                "INSERT INTO audit_log(ts, user, tool, ok, detail) VALUES (?,?,?,?,?)",
+                (time.time(), user, tool, 1 if ok else 0, detail[:200]),
+            )
+    except Exception:  # noqa: BLE001 - 감사 로그 실패가 본 작업을 깨면 안 됨
+        pass
+
+
+def audit_recent(limit: int = 50, user: str | None = None) -> list[dict]:
+    q = "SELECT ts, user, tool, ok, detail FROM audit_log"
+    args: tuple = ()
+    if user:
+        q += " WHERE user=?"
+        args = (user,)
+    q += " ORDER BY id DESC LIMIT ?"
+    return [dict(r) for r in conn().execute(q, (*args, limit))]

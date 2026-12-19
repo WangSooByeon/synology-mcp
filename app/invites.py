@@ -3,42 +3,61 @@
 from __future__ import annotations
 
 import html
-import json
 import secrets
 import threading
 import time
-from collections import defaultdict, deque
 from pathlib import Path
 
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, Response
 
-from . import users
+from . import statefile, users
 from .config import settings
+from .ratelimit import LoginLimiter, client_ip
 
 _lock = threading.Lock()
-_fails: dict[str, deque] = defaultdict(deque)
+_limiter = LoginLimiter(limit=10, window=600.0)
+_fails = _limiter  # 하위 호환 별칭 (clear() 로 초기화 가능)
 
 
 def _file() -> Path:
     return users._file().with_name("invites.json")
 
 
+# 저장 필드 화이트리스트 (모르는 필드는 로드 때 버림)
+_FIELDS = ("code", "created", "expires", "perms", "note", "devices", "used_by", "used_at", "revoked")
+
+
+def _clean(raw: object) -> dict | None:
+    if not isinstance(raw, dict) or not isinstance(raw.get("code"), str) or not raw["code"]:
+        return None
+    inv = {k: raw.get(k) for k in _FIELDS}
+    inv["created"] = float(inv["created"]) if isinstance(inv["created"], (int, float)) else 0.0
+    inv["expires"] = float(inv["expires"]) if isinstance(inv["expires"], (int, float)) else 0.0
+    inv["used_at"] = float(inv["used_at"]) if isinstance(inv["used_at"], (int, float)) else 0.0
+    inv["perms"] = [p for p in inv["perms"] if isinstance(p, str)] if isinstance(inv["perms"], list) else []
+    inv["devices"] = [d for d in inv["devices"] if isinstance(d, str)] if isinstance(inv["devices"], list) else []
+    inv["note"] = inv["note"] if isinstance(inv["note"], str) else ""
+    inv["used_by"] = inv["used_by"] if isinstance(inv["used_by"], str) else ""
+    # revoked 가 bool 이 아니면 닫힌 쪽(취소됨)으로
+    inv["revoked"] = inv["revoked"] if isinstance(inv["revoked"], bool) else "revoked" in raw
+    return inv
+
+
 def _load() -> dict[str, dict]:
-    f = _file()
-    if not f.exists():
-        return {}
-    try:
-        return {i["code"]: i for i in json.loads(f.read_text(encoding="utf-8"))}
-    except (ValueError, KeyError):
-        return {}
+    """초대 목록 읽기. 파일 손상 시 StateCorruptError (덮어쓰기 방지)."""
+    raw = statefile.load_json(_file(), list, expect=list, secret=True)
+    out = {}
+    for item in raw:
+        inv = _clean(item)
+        if inv:
+            out[inv["code"]] = inv
+    return out
 
 
 def _save(inv: dict[str, dict]) -> None:
-    f = _file()
-    tmp = f.with_suffix(".tmp")
-    tmp.write_text(json.dumps(list(inv.values()), ensure_ascii=False, indent=1), encoding="utf-8")
-    tmp.replace(f)
+    rows = [{k: i.get(k) for k in _FIELDS} for i in inv.values()]
+    statefile.save_json(_file(), rows, secret=True)
 
 
 def link(code: str) -> str:
@@ -135,9 +154,9 @@ def _form(code: str, error: str = "", login_id: str = "") -> HTMLResponse:
     return HTMLResponse(_HEAD + body, headers=_HDR)
 
 
-def _gone() -> HTMLResponse:
+def _gone(status: int = 410) -> HTMLResponse:
     return HTMLResponse(_HEAD + '<div class="card"><h1>초대 링크를 쓸 수 없어요</h1><p>이미 가입에 쓰였거나 기한이 지났어요. '
-                        '초대한 사람에게 새 링크를 받아 주세요.</p></div></body></html>', status_code=410, headers=_HDR)
+                        '초대한 사람에게 새 링크를 받아 주세요.</p></div></body></html>', status_code=status, headers=_HDR)
 
 
 def _done(name: str) -> HTMLResponse:
@@ -158,25 +177,27 @@ async def join_get(request: Request) -> Response:
 
 async def join_post(request: Request) -> Response:
     code = request.path_params.get("code", "")
+    ip = client_ip(request)
     if not valid(code):
+        # 초대 코드 추측 시도도 IP 기준으로 센다 (기존처럼 410, 제한에 닿으면 429).
+        if _limiter.is_blocked(ip):
+            return _gone(429)
+        _limiter.record_failure(ip)
         return _gone()
-    ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "?").split(",")[0].strip()
-    q = _fails[ip]
-    while q and time.time() - q[0] > 600:
-        q.popleft()
     form = await request.form()
     login_id = str(form.get("username", "")).strip()
     pw, pw2 = str(form.get("password", "")), str(form.get("password2", ""))
-    if len(q) >= 10:
-        return _form(code, "시도가 너무 많아요. 10분 뒤에 다시 해 주세요.", login_id)
+    if _limiter.is_blocked(ip, login_id):
+        return _form(code, "시도가 너무 많아요. 잠시 뒤에 다시 해 주세요.", login_id)
     if pw != pw2:
-        q.append(time.time())
+        _limiter.record_failure(ip, login_id)
         return _form(code, "비밀번호 두 개가 서로 달라요.", login_id)
     try:
         u = redeem(code, login_id, pw)
     except ValueError as e:
-        q.append(time.time())
+        _limiter.record_failure(ip, login_id)
         return _form(code, str(e), login_id)
+    _limiter.record_success(ip, login_id)
     try:
         from . import notify
 

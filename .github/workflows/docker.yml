@@ -19,8 +19,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -r requirements.txt pytest
-      - run: python -m pytest -q tests
+      - run: pip install -r requirements.txt pytest pytest-cov ruff
+      - run: ruff check app tests scripts
+      - run: python scripts/check_readme_tools.py
+      - run: python -m pytest -q tests --cov=app --cov-report=term-missing:skip-covered
 
   image:
     needs: test

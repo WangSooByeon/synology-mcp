@@ -117,7 +117,7 @@ def test_browser_flow(setting, monkeypatch):
             assert "옵션: 작음 / 큼" in snap
 
             def ref(word):
-                line = next(l for l in snap.splitlines() if word in l and l.startswith("["))
+                line = next(ln for ln in snap.splitlines() if word in ln and ln.startswith("["))
                 return int(line[1:line.index("]")])
 
             # 비밀번호 칸 입력 거부

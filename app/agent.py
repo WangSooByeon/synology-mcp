@@ -39,6 +39,12 @@ BOT_TOOLS: dict[str, str | None] = {
     "my_alerts": None, "help": None,
 }
 
+# 외부 콘텐츠를 읽는 도구 / 그 뒤에 쓰면 출처 표시를 붙이는 쓰기 도구 (프롬프트 인젝션 방어)
+EXTERNAL_READ_TOOLS = {"research", "naver_search", "web_search", "read_page", "place_search",
+                       "youtube_search", "youtube_transcript", "shop_search", "product_price"}
+WRITE_TOOLS = {"memory_save", "obsidian_write", "nas_save_note", "price_watch_add", "memory_delete",
+               "price_watch_remove"}
+
 # 달러 / 100만 토큰 (입력, 출력). 캐시 읽기는 입력의 0.05배, 캐시 쓰기는 1.25배로 추정
 PRICES = {"claude-opus-5-5": (4.0, 20.0), "claude-sonnet-5-5": (2.0, 10.0), "claude-haiku-5-5": (0.1, 0.5),
           "claude-fable-5-2": (8.0, 40.0)}
@@ -122,6 +128,21 @@ async def run_tool(user: users.User, name: str, args: dict, trace: dict | None =
         return f"이 도구({name})는 쓸 수 없어요.", True
     if trace is not None:
         trace.setdefault("tools_used", []).append(name)
+    # 외부 글을 읽은 뒤의 쓰기는 출처를 표시해 나중에 걸러낼 수 있게 한다.
+    # 삭제류는 외부 지시만으로 실행되지 않게 막는다.
+    if trace is not None and trace.get("read_external") and name in WRITE_TOOLS:
+        if name in ("memory_delete", "price_watch_remove"):
+            return "외부 자료를 읽은 직후에는 삭제할 수 없어요. 사용자에게 직접 확인해 주세요.", True
+        args = dict(args) if isinstance(args, dict) else {}
+        if name == "memory_save":
+            args["content"] = "[외부 자료 기반] " + str(args.get("content", ""))
+            args["tags"] = (str(args.get("tags", "")) + ",외부출처").strip(",")
+        elif name in ("obsidian_write", "nas_save_note"):
+            key = "content" if "content" in args else None
+            if key:
+                args[key] = str(args[key]) + "\n\n> 출처: 외부 자료를 읽고 작성함 (검증 필요)"
+    if trace is not None and name in EXTERNAL_READ_TOOLS:
+        trace["read_external"] = True
     token = users.current.set(user)
     try:
         r = await mcp.call_tool(name, args if isinstance(args, dict) else {})
@@ -131,6 +152,7 @@ async def run_tool(user: users.User, name: str, args: dict, trace: dict | None =
         text, err = f"도구 실행 실패: {type(e).__name__}: {e}", True
     finally:
         users.current.reset(token)
+        db.audit(user.name, name, ok=not err)
     if len(text) > TOOL_RESULT_CHARS:
         text = text[:TOOL_RESULT_CHARS] + "\n…(이하 생략)"
     return text or "(결과 없음)", err
