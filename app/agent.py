@@ -364,29 +364,39 @@ async def _oai_loop(c: httpx.AsyncClient, url: str, headers: dict, model: str, u
 async def _free(user: users.User, history: list[dict], text: str, tools: list[dict],
                 trace: dict | None = None, system_text: str | None = None) -> tuple[str, str]:
     errors = []
-    async with httpx.AsyncClient(timeout=120) as c:
+    async with httpx.AsyncClient(timeout=45) as c:
         if settings.gemini_api_key:
             from . import gemini
 
             try:
-                model = await gemini.pick_model(c, "flash")
-                out = await _oai_loop(c, GEMINI_OAI, {"Authorization": f"Bearer {settings.gemini_api_key}"},
-                                      model, user, history, text, tools, trace=trace, system_text=system_text)
-                if out:
-                    return out, "gemini"
+                models = await gemini.pick_models(c, "flash", 3)
             except Exception as e:  # noqa: BLE001
-                errors.append(f"Gemini: {e}")
+                models, _ = [], errors.append(f"Gemini 목록: {e}")
+            for model in models:
+                try:
+                    out = await asyncio.wait_for(
+                        _oai_loop(c, GEMINI_OAI, {"Authorization": f"Bearer {settings.gemini_api_key}"},
+                                  model, user, history, text, tools, trace=trace, system_text=system_text),
+                        timeout=40)
+                    if out:
+                        return out, "gemini"
+                except Exception as e:  # noqa: BLE001
+                    errors.append(f"Gemini {model}: {e}"[:120])
         if settings.openrouter_api_key:
             from . import openrouter
 
             try:
-                cands = (await _openrouter_tool_models(c))[:3]
+                cands = (await _openrouter_tool_models(c))[:6]
             except Exception as e:  # noqa: BLE001
                 cands, _ = [], errors.append(f"OpenRouter 목록: {e}")
+            if "openrouter/free" not in cands:
+                cands.append("openrouter/free")
             for mid in cands:
                 try:
-                    out = await _oai_loop(c, f"{OPENROUTER}/chat/completions", openrouter._headers(), mid,
-                                          user, history, text, tools, trace=trace, system_text=system_text)
+                    out = await asyncio.wait_for(
+                        _oai_loop(c, f"{OPENROUTER}/chat/completions", openrouter._headers(), mid,
+                                  user, history, text, tools, trace=trace, system_text=system_text),
+                        timeout=40)
                     if out:
                         return out, "openrouter"
                 except Exception as e:  # noqa: BLE001
@@ -394,7 +404,8 @@ async def _free(user: users.User, history: list[dict], text: str, tools: list[di
     if not (settings.gemini_api_key or settings.openrouter_api_key):
         raise AgentError("답할 AI가 없어요. 주인이 GEMINI_API_KEY 나 OPENROUTER_API_KEY 를 넣어야 해요.")
     log.warning("무료 AI 실패: %s", errors)
-    raise AgentError("무료 AI들이 지금 붐벼서 답을 못 했어요. 잠시 후 다시 보내 주세요.")
+    why = "; ".join(errors[:2])
+    raise AgentError(f"무료 AI들이 지금 붐벼서 답을 못 했어요. 잠시 후 다시 보내 주세요. ({why})")
 
 
 async def answer(user: users.User, history: list[dict], text: str, *, trace: dict | None = None,
