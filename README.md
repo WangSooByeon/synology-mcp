@@ -26,7 +26,7 @@ Claude나 Gemini가 **네이버 블로그·쇼핑·웹을 직접 검색하고 �
 | NAS 상태 | `nas_status` | CPU·메모리, 볼륨 용량, 디스크 온도·SMART |
 | 사진 정리 | `photo_organize_plan` / `photo_find_duplicates` / `photo_apply` / `photo_undo` | 촬영일별 폴더 정리, 날짜형 이름 바꾸기, 똑같은 사진 찾기. **항상 계획을 먼저 보여주고 승인 후 실행**, 되돌리기 가능, 삭제 없음 |
 | NAS 요약·도커 | `nas_overview` / `docker_containers` / `docker_logs` / `docker_restart` | NAS 한눈에 요약(시스템+도커+서비스 연결), Container Manager 컨테이너 목록·리소스, 최근 로그, 재시작(`confirmed=True` 일 때만, 이 서버 자신의 컨테이너는 막음). DSM 설정 시에만 도구 목록에 표시 |
-| 관리 API (HTTP) | `GET /api/admin/status` · `GET/POST /api/admin/config` · `POST /api/admin/test` | 피클 미니앱 대시보드용. `ADMIN_API_TOKEN` Bearer 인증, API 키를 `DATA_DIR/runtime_config.json`에 저장해 재빌드 없이 즉시 반영, 연동 연결 테스트. 비밀 값은 마지막 4자리만 마스킹해서 돌려줌 |
+| 관리 API (HTTP) | `GET /api/admin/status` · `GET/POST /api/admin/config` · `POST /api/admin/test` · `GET/POST/DELETE /api/admin/users` · `POST/DELETE /api/admin/chat` | 피클 미니앱 대시보드·NAS AI 채팅용. `ADMIN_API_TOKEN` Bearer 인증, API 키를 `DATA_DIR/runtime_config.json`에 저장해 재빌드 없이 즉시 반영, 연동 연결 테스트, 사용자 관리, AI 채팅(무료 모델 우선, MCP 도구 자동 호출) |
 | 위치 기록 | `location_devices` / `location_now` / `location_timeline` / `location_export` | Traccar에 쌓인 휴대폰 위치로 날짜별 머문 곳(식당·카페 이름까지)·이동 거리 정리, 여행 일지, GPX·지도 파일을 NAS(원드라이브 동기화 폴더)에 저장 |
 | 알림 | `kakao_alert_connect` / `kakao_alert_disconnect` / `my_alerts` / `notify_test` / `telegram_find_chat_ids` | Claude 안 알림함(텔레그램·ntfy 없어도 가격 알림이 쌓이고, 다른 도구를 쓸 때 "🔔 새 알림"으로 알려 줌), 텔레그램·ntfy 시험 알림과 원인 안내, 봇에게 말 건 사람의 chat id 찾기 (가족 등록용) |
 | 도움말 | `help` / `set_my_alerts` | 로그인한 사람 권한에 맞춘 기능 안내·예시 문장, 내 알림(ntfy·텔레그램) 직접 설정 |
@@ -343,6 +343,8 @@ ADMIN_API_TOKEN: "아무도 모를 긴 문자열"
 | `GET /api/admin/users` | 가족 계정 목록: 쓸 수 있는 권한(`perms`: 권한→설명), 기본 권한(`default_perms`), 저장된 사용자(`name`, `perms`, `active`, `created`, `devices`, `has_password`). `token`·`password_hash` 원문은 절대 내보내지 않음 |
 | `POST /api/admin/users` | `{"name": "엄마", "password": "8자 이상(선택)", "perms": ["research", "memory"], "active": true, "devices": ["엄마 폰"]}` — 없는 이름이면 새로 만들고(비밀번호를 안 보내면 자동 생성해 `generated_password`로 이 응답에만 돌려줌), 있으면 보낸 항목만 수정. `active: false`는 삭제(로그인·토큰 차단), 다시 `active: true`로 켜면 기존 비밀번호 유지. `owner`(주인)는 만들거나 바꿀 수 없음(400) |
 | `DELETE /api/admin/users/{name}` | 사용자 삭제(비활성화 + 접속 토큰 폐기). `POST /api/admin/users/delete`에 `{"name": "엄마"}`로도 가능. `owner` 삭제는 400 |
+| `POST /api/admin/chat` | 웹/미니앱 AI 채팅. 본문 `{"message": "...", "session_id": "miniapp"(선택), "reset": false(선택), "user": "...(선택)"}` → 응답 `{"ok": true, "reply": "...", "model": "...", "engine": "gemini\|openrouter", "tools_used": [...], "elapsed_ms": 123}`. `reset: true` 이거나 `message` 가 `/초기화` 면 그 세션 기록을 지우고 안내 응답을 돌려줌. 권한은 기본 주인(`owner`), `user` 를 주면 그 사용자의 권한으로. 무료 모델(Gemini 우선 → OpenRouter 폴백)로 `app/agent.py` 에이전트 루프가 MCP 도구를 스스로 불러 답함. 대화 기록은 세션별 `admin_chat_log` 테이블에 최근 12턴·12시간만 넘기고 30일 보관. 실패 시 `{"ok": false, "error": "bad_request\|unknown_user\|busy\|timeout\|agent_error\|server_error", "message": "..."}` |
+| `DELETE /api/admin/chat` | 세션 대화 초기화. `?session_id=miniapp` 또는 본문 `{"session_id": "..."}` (생략 시 `miniapp`) |
 
 - 바꿀 수 있는 설정: `gemini_api_key` `gemini_model` `openrouter_api_key` `openrouter_model` `naver_client_id` `naver_client_secret` `naver_hub_id` `naver_hub_secret` `kakao_rest_key` `kakao_client_secret` `tavily_api_key` `dsm_url` `dsm_user` `dsm_password` `dsm_verify_ssl` `traccar_*`.
 - 저장 파일(`runtime_config.json`)은 컨테이너의 `/data`에 있으니 재시작해도 유지돼요. 응답에는 비밀 값이 절대 평문으로 나가지 않고 `••••` + 마지막 4자리만 나가요.
