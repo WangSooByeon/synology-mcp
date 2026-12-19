@@ -7,6 +7,8 @@
 - GET  /api/admin/users  : 권한 목록(PERMS)·기본 권한·저장된 사용자 목록 (token·password_hash 는 절대 안 보냄)
 - POST /api/admin/users  : 사용자 생성/수정(권한·활성·비밀번호·위치 기기). 'owner' 는 만들거나 바꿀 수 없음
 - DELETE /api/admin/users/{name} (또는 POST /api/admin/users/delete {"name": ...}) : 사용자 삭제. 'owner' 는 삭제 불가
+- POST /api/admin/chat   : 웹/미니앱 AI 채팅. {"message": "...", "session_id": "miniapp", "reset": false}
+- DELETE /api/admin/chat : 세션 대화 기록 초기화 (?session_id=... 또는 {"session_id": "..."})
 
 인증: Authorization: Bearer <ADMIN_API_TOKEN>. ADMIN_API_TOKEN 이 비어 있으면 503 으로 꺼진다.
 CORS: ADMIN_CORS_ORIGINS (기본 "*", 쉼표로 허용 Origin 지정 가능).
@@ -17,19 +19,21 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import hmac
+import json
 import logging
+import re
 import time
 from typing import Any
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
-from . import datalab, daum, dsm, gemini, naver, openrouter, runtime_config, tavily, users
+from . import agent, datalab, daum, db, dsm, gemini, naver, openrouter, runtime_config, tavily, users
 from .config import settings
 
 log = logging.getLogger(__name__)
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 STARTED_AT = time.time()
 
 
@@ -549,6 +553,214 @@ async def user_delete_post_endpoint(request: Request) -> Response:
     return _delete_user(name, request)
 
 
+# ---- /api/admin/chat ----------------------------------------------------------
+#
+# 웹/미니앱 AI 채팅. app/agent.py 의 에이전트 루프(무료 모델 Gemini 우선 → OpenRouter 폴백,
+# MCP 도구 자동 호출)를 그대로 쓰고, 대화 기록은 admin_chat_log 테이블에 세션별로 따로 보관한다.
+# (카톡 챗봇의 kakao_chat_log 와는 테이블·키를 분리해서 섞이지 않는다.)
+# 기본 권한은 주인(owner). 본문에 "user": "엄마" 를 주면 그 사용자의 권한으로 답한다.
+
+CHAT_DEFAULT_SESSION = "miniapp"
+CHAT_HISTORY_TURNS = 12      # AI에게 넘기는 최근 대화 수 (질문+답 = 2)
+CHAT_HISTORY_HOURS = 12      # 이보다 오래된 대화는 새 대화로 봄
+CHAT_KEEP_DAYS = 30          # 대화 기록 보관 기간
+CHAT_MAX_CHARS = 4000        # 한 메시지 최대 글자 수
+CHAT_TIMEOUT_SEC = 120.0     # 답을 기다리는 최대 시간
+CHAT_RESET_TEXT = "🆕 새 대화를 시작할게요. 무엇을 도와드릴까요?"
+_SESSION_RE = re.compile(r"^[0-9A-Za-z가-힣_.:-]{1,64}$")
+_chat_busy: set[str] = set()
+
+
+def _ensure_chat() -> None:
+    c = db.conn()
+    c.execute(
+        "CREATE TABLE IF NOT EXISTS admin_chat_log (id INTEGER PRIMARY KEY, ts REAL NOT NULL,"
+        " session TEXT NOT NULL, user TEXT NOT NULL DEFAULT 'owner', role TEXT NOT NULL,"
+        " text TEXT NOT NULL, engine TEXT NOT NULL DEFAULT '')"
+    )
+    c.execute("CREATE INDEX IF NOT EXISTS admin_chat_log_session ON admin_chat_log(session, ts)")
+
+
+def _session_id(raw: Any) -> str:
+    """세션 이름 정리·검증. 비어 있으면 기본값(miniapp)."""
+    if raw is None:
+        return CHAT_DEFAULT_SESSION
+    if not isinstance(raw, str):
+        raise ValueError("session_id 는 문자열이어야 해요.")
+    s = raw.strip()
+    if not s:
+        return CHAT_DEFAULT_SESSION
+    if not _SESSION_RE.match(s):
+        raise ValueError("session_id 는 영문·숫자·한글·_.:- 로 64자 이내여야 해요.")
+    return s
+
+
+def chat_log(session: str, user: str, role: str, text: str, engine: str = "") -> None:
+    _ensure_chat()
+    c = db.conn()
+    c.execute(
+        "INSERT INTO admin_chat_log(ts, session, user, role, text, engine) VALUES (?,?,?,?,?,?)",
+        (time.time(), session, user, role, text[:8000], engine),
+    )
+    if (c.execute("SELECT COUNT(*) FROM admin_chat_log").fetchone()[0] % 50) == 0:
+        c.execute("DELETE FROM admin_chat_log WHERE ts < ?", (time.time() - CHAT_KEEP_DAYS * 86400,))
+
+
+def chat_history(session: str, turns: int = CHAT_HISTORY_TURNS, hours: float = CHAT_HISTORY_HOURS) -> list[dict]:
+    """최근 대화(HISTORY_HOURS 안)를 AI에게 넘길 {role, content} 목록으로."""
+    _ensure_chat()
+    rows = db.conn().execute(
+        "SELECT role, text FROM admin_chat_log WHERE session=? AND ts > ? ORDER BY id DESC LIMIT ?",
+        (session, time.time() - hours * 3600, turns),
+    ).fetchall()
+    out = [{"role": "assistant" if r["role"] == "bot" else "user", "content": r["text"]} for r in reversed(rows)]
+    while out and out[0]["role"] != "user":  # 첫 메시지는 사용자 것이어야 함
+        out.pop(0)
+    return out
+
+
+def reset_chat(session: str) -> int:
+    """세션 대화 기록을 지운다. 지운 줄 수를 돌려준다."""
+    _ensure_chat()
+    return db.conn().execute("DELETE FROM admin_chat_log WHERE session=?", (session,)).rowcount
+
+
+def _chat_reset_payload(session: str, cleared: int) -> dict[str, Any]:
+    return {
+        "ok": True,
+        "reply": CHAT_RESET_TEXT,
+        "model": "",
+        "engine": "",
+        "tools_used": [],
+        "elapsed_ms": 0,
+        "reset": True,
+        "session_id": session,
+        "cleared": cleared,
+    }
+
+
+def _chat_error(request: Request, status: int, error: str, message: str, **extra: Any) -> Response:
+    return _json({"ok": False, "error": error, "message": message, **extra}, status, request)
+
+
+async def _read_json_body(request: Request) -> tuple[Any, bool]:
+    """(본문, 성공 여부). 빈 본문은 ({}, True)."""
+    raw = await request.body()
+    if not raw.strip():
+        return {}, True
+    try:
+        return await request.json(), True
+    except Exception:  # noqa: BLE001
+        return None, False
+
+
+async def chat_endpoint(request: Request) -> Response:
+    if request.method == "OPTIONS":
+        return _preflight(request)
+    ok, err = _check_auth(request)
+    if not ok:
+        return err  # type: ignore[return-value]
+
+    # DELETE /api/admin/chat?session_id=...  또는 본문 {"session_id": "..."}
+    if request.method == "DELETE":
+        raw_sid: Any = request.query_params.get("session_id")
+        if raw_sid is None:
+            body, good = await _read_json_body(request)
+            if not good:
+                return _chat_error(request, 400, "bad_request", "JSON 본문이 올바르지 않아요.")
+            raw_sid = body.get("session_id") if isinstance(body, dict) else None
+        try:
+            session = _session_id(raw_sid)
+        except ValueError as e:
+            return _chat_error(request, 400, "bad_request", str(e))
+        return _json(_chat_reset_payload(session, reset_chat(session)), 200, request)
+
+    # POST /api/admin/chat {"message": "...", "session_id": "miniapp", "reset": false}
+    body, good = await _read_json_body(request)
+    if not good:
+        return _chat_error(request, 400, "bad_request", "JSON 본문이 올바르지 않아요.")
+    if not isinstance(body, dict):
+        return _chat_error(request, 400, "bad_request", '{"message": "..."} 같은 JSON 객체가 필요해요.')
+    try:
+        session = _session_id(body.get("session_id"))
+    except ValueError as e:
+        return _chat_error(request, 400, "bad_request", str(e))
+
+    reset_flag = body.get("reset")
+    if reset_flag is not None and not isinstance(reset_flag, bool):
+        return _chat_error(request, 400, "bad_request", "reset 은 true/false 여야 해요.")
+
+    raw_msg = body.get("message")
+    if raw_msg is not None and not isinstance(raw_msg, str):
+        return _chat_error(request, 400, "bad_request", "message 는 문자열이어야 해요.")
+    message = (raw_msg or "").strip()
+
+    # 초기화: reset=true 또는 message == "/초기화"
+    if reset_flag is True or message.replace(" ", "") == "/초기화":
+        return _json(_chat_reset_payload(session, reset_chat(session)), 200, request)
+
+    if not message:
+        return _chat_error(request, 400, "bad_request", 'message 가 필요해요. 예) {"message": "오늘 날씨 어때?"}')
+    if len(message) > CHAT_MAX_CHARS:
+        return _chat_error(request, 400, "bad_request", f"message 가 너무 길어요 (최대 {CHAT_MAX_CHARS}자).")
+
+    # 권한: 기본은 주인, "user" 로 사람을 지정하면 그 사람의 권한으로
+    raw_user = body.get("user")
+    if raw_user in (None, ""):
+        chat_user = users.owner()
+    else:
+        if not isinstance(raw_user, str):
+            return _chat_error(request, 400, "bad_request", "user 는 사용자 이름 문자열이어야 해요.")
+        chat_user = users.get(raw_user.strip())
+        if chat_user is None:
+            return _chat_error(request, 404, "unknown_user", f"'{raw_user.strip()}' 사용자가 없거나 비활성이에요.")
+
+    if session in _chat_busy:
+        return _chat_error(
+            request, 409, "busy", "앞 질문에 아직 답하는 중이에요. 답이 오면 다시 보내 주세요.", session_id=session
+        )
+
+    history = chat_history(session)
+    _chat_busy.add(session)
+    t0 = time.monotonic()
+    try:
+        result = await asyncio.wait_for(agent.chat(chat_user, history, message), timeout=CHAT_TIMEOUT_SEC)
+    except asyncio.TimeoutError:
+        return _chat_error(
+            request, 504, "timeout", "답이 오래 걸려서 멈췄어요. 질문을 조금 좁혀서 다시 보내 주세요.",
+            session_id=session, elapsed_ms=int((time.monotonic() - t0) * 1000),
+        )
+    except agent.AgentError as e:
+        return _chat_error(
+            request, 502, "agent_error", str(e), session_id=session,
+            elapsed_ms=int((time.monotonic() - t0) * 1000),
+        )
+    except Exception as e:  # noqa: BLE001
+        log.exception("관리 채팅 답 실패")
+        return _chat_error(
+            request, 500, "server_error", f"답하다가 문제가 생겼어요: {type(e).__name__}",
+            session_id=session, elapsed_ms=int((time.monotonic() - t0) * 1000),
+        )
+    finally:
+        _chat_busy.discard(session)
+
+    chat_log(session, chat_user.name, "user", message)
+    chat_log(session, chat_user.name, "bot", result.reply, result.engine)
+    return _json(
+        {
+            "ok": True,
+            "reply": result.reply,
+            "model": result.model,
+            "engine": result.engine,
+            "tools_used": result.tools_used,
+            "elapsed_ms": result.elapsed_ms,
+            "session_id": session,
+        },
+        200,
+        request,
+    )
+
+
 # ---- 라우트 등록 ---------------------------------------------------------------
 
 
@@ -560,3 +772,4 @@ def register(mcp) -> None:
     # '/api/admin/users/delete' 는 '/{name}' 보다 먼저 등록해야 POST 가 가려지지 않는다.
     mcp.custom_route("/api/admin/users/delete", methods=["POST", "OPTIONS"])(user_delete_post_endpoint)
     mcp.custom_route("/api/admin/users/{name}", methods=["DELETE", "OPTIONS"])(user_delete_endpoint)
+    mcp.custom_route("/api/admin/chat", methods=["POST", "DELETE", "OPTIONS"])(chat_endpoint)
