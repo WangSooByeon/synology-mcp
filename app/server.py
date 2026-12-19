@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import functools
+import os
 from contextlib import asynccontextmanager
 import logging
 from typing import Literal
@@ -17,7 +18,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp_types import ToolAnnotations
 
 from . import extract, naver, websearch
-from . import comments, dsm, gemini, shopping, geocode, memory, nasfiles, obsidian, photos, pricewatch, traccar, users, youtube
+from . import admin, comments, daum, datalab, dsm, gemini, openrouter, runtime_config, shopping, geocode, memory, nasfiles, obsidian, photos, pricewatch, tavily, traccar, users, youtube
 from . import research as rs
 from .config import settings
 from .text import truncate
@@ -47,7 +48,7 @@ if OAUTH:
 mcp = MCPServer(
     name="naver-research",
     title="네이버·웹 리서치",
-    version="0.2.0",
+    version=admin.VERSION,
     instructions=(
         "한국어 상품/정보 리서치용 도구입니다. 제품 추천·비교·후기 질문에는 research(mode='product')를, "
         "일반 정보 질문에는 research(mode='general')를 먼저 쓰세요. 결과의 [번호]로 출처를 달고, "
@@ -225,7 +226,6 @@ async def naver_api_check() -> str:
     return "\n".join(out)
 
 
-@mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
 @needs("research")
 async def place_search(query: str, count: int = 10, near_lat: float = 0, near_lon: float = 0) -> str:
     """카카오맵 장소 검색 (식당·카페·병원·가게 등). 주소·전화·카카오맵 링크를 줍니다.
@@ -791,7 +791,6 @@ async def obsidian_write(note: str, content: str, mode: str = "append", folder: 
 # ---- NAS 상태 -----------------------------------------------------------------
 
 
-@mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
 @needs("nas_status")
 async def nas_status() -> str:
     """NAS 상태를 보여줍니다: 모델, CPU·메모리 사용률, 볼륨 용량, 디스크 온도·건강(SMART)."""
@@ -853,33 +852,47 @@ async def youtube_transcript(url: str, max_chars: int = 20000) -> str:
 # ---- 제미니 --------------------------------------------------------------------
 
 
-@mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
 @needs("gemini")
-async def ask_gemini(question: str, context: str = "", use_google_search: bool = True, model: str = "") -> str:
+async def ask_gemini(question: str, context: str = "", use_google_search: bool = True, model: str = "",
+                    fallback: bool = True, fallback_model: str = "") -> str:
     """Google Gemini에게 물어보고 답을 받아옵니다. 두 번째 의견이 필요할 때, 사용자가 "제미니한테도 물어봐"라고 할 때 쓰세요.
     받은 답을 그대로 옮기지 말고, 당신(Claude)의 답과 비교해 같은 점·다른 점·어느 쪽이 근거가 더 좋은지 정리해 주세요.
+    Gemini 무료 한도(429)·제한(403)·장애가 나면 OPENROUTER_API_KEY 가 있을 때 OpenRouter 무료 모델로 자동으로 대신 답해요
+    (fallback=False 면 대신 답하지 않고 오류만 보여 줍니다).
 
     Args:
         question: 제미니에게 할 질문 (한국어 가능)
         context: 함께 줄 참고 자료 (검색 결과, 페이지 본문 등, 선택)
         use_google_search: True면 제미니가 구글 검색으로 최신 정보를 찾아 출처와 함께 답함
         model: 비우면 설정값(기본 auto = 최신 무료·빠른 모델: Gemini Helium → Hydrogen → Flash). "pro"면 가장 똑똑한 모델(Gemini Carbon)
+        fallback: Gemini 한도·장애 시 OpenRouter 무료 모델로 대신 답할지 (기본 True)
+        fallback_model: 대신 답할 OpenRouter 모델 ID (비우면 무료 모델 자동. 예: "openrouter/free")
     """
     prompt = question if not context else f"{question}\n\n[참고 자료]\n{context[:60000]}"
+    system = "한국어로 간결하고 정확하게 답하세요. 모르면 모른다고 하세요."
+    err: Exception | None = None
+    r: dict | None = None
     try:
-        r = await gemini.ask(prompt, system="한국어로 간결하고 정확하게 답하세요. 모르면 모른다고 하세요.",
-                             model=model, google_search=use_google_search)
-    except gemini.GeminiError as e:
-        return f"❌ {e}"
+        r = await gemini.ask(prompt, system=system, model=model, google_search=use_google_search)
     except Exception as e:  # noqa: BLE001
-        return f"❌ Gemini 호출 실패: {e}"
+        err = e
+    if err is not None:
+        why = str(err) if isinstance(err, gemini.GeminiError) else f"Gemini 호출 실패: {err}"
+        if fallback and openrouter.configured() and gemini.should_fallback(err):
+            try:
+                r2 = await openrouter.ask(prompt, system=system, model=fallback_model)
+            except Exception as e2:  # noqa: BLE001
+                hint = "" if isinstance(e2, openrouter.OpenRouterError) else f"{type(e2).__name__}: "
+                return f"❌ {why}\n↩️ OpenRouter 무료 모델 대체도 실패: {hint}{e2}"
+            return (f"## OpenRouter 답변 ({r2['model']}) — Gemini 대신\n\n"
+                    f"⚠️ Gemini 대신 OpenRouter로 답했어요 — Gemini: {why}\n\n{r2['text']}")
+        return f"❌ {why}"
     out = f"## Gemini 답변 ({r['model']})\n\n{r['text'] or '(빈 답변)'}"
     if r["sources"]:
         out += "\n\n출처:\n" + "\n".join(f"- [{s['title'] or s['url']}]({s['url']})" for s in r["sources"][:10])
     return out
 
 
-@mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
 @needs("openrouter")
 async def ask_openrouter(question: str, context: str = "", model: str = "") -> str:
     """OpenRouter로 다른 AI 모델(DeepSeek·Qwen·Llama 등, 기본은 무료 모델 자동 선택)에게 물어봅니다.
@@ -904,7 +917,6 @@ async def ask_openrouter(question: str, context: str = "", model: str = "") -> s
 
 
 
-@mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
 @needs("openrouter")
 async def compare_ai(question: str, context: str = "", models: str = "", count: int = 3) -> str:
     """같은 질문을 여러 AI(서로 다른 회사 모델)에게 동시에, 서로의 답을 모르게 따로 물어서 나란히 보여 줍니다.
@@ -1696,6 +1708,317 @@ async def user_remove(login_id: str) -> str:
     return "✅ 삭제했어요." if ok else "그 사용자가 없어요."
 
 
+# ---- 2차: NAS 한눈에·도커·쇼핑 트렌드 (조건부 등록) ---------------------------------
+
+
+def _service_flags() -> list[str]:
+    def mark(ok: bool) -> str:
+        return "켜짐" if ok else "꺼짐"
+
+    return [
+        f"네이버 검색 API: {mark(settings.has_naver_api)}",
+        f"네이버 데이터랩(쇼핑인사이트): {mark(datalab.configured())}",
+        f"Gemini: {mark(gemini.configured())}",
+        f"OpenRouter: {mark(openrouter.configured())}",
+        f"카카오(다음·지도): {mark(daum.configured())}",
+        f"Tavily: {mark(tavily.configured())}",
+        f"Traccar: {mark(bool(settings.traccar_url and (settings.traccar_token or settings.traccar_user)))}",
+        f"DSM: {mark(dsm.configured())}",
+        f"관리 API(/api/admin): {mark(bool(admin.admin_token()))}",
+    ]
+
+
+@needs("nas_status")
+async def nas_overview(include_stopped: bool = True) -> str:
+    """NAS 한눈에 요약 (summary-first): 시스템(모델·CPU·메모리·볼륨·디스크) + 도커 컨테이너 상태 + 주요 서비스 연결 상태.
+    "NAS 상태 어때?", "NAS 전체적으로 좀 봐줘"처럼 한 번에 보고 싶을 때 먼저 쓰세요.
+    더 자세한 내용이 필요하면 nas_status(시스템), docker_containers(도커), docker_logs(로그)를 이어서 쓰면 돼요.
+
+    Args:
+        include_stopped: False 면 멈춘 컨테이너는 빼고 보여 줌 (기본 True)
+    """
+    errors: list[str] = []
+    st_data: dict | None = None
+    cons: list[dict] | None = None
+    projects: list[dict] | None = None
+    try:
+        st_data = await dsm.status()
+    except dsm.DsmError as e:
+        errors.append(f"시스템: {e}")
+    except Exception as e:  # noqa: BLE001
+        errors.append(f"시스템: {e}")
+    try:
+        cons = await dsm.containers()
+    except dsm.DsmError as e:
+        errors.append(f"도커: {dsm.explain_docker_error(e)}")
+    except Exception as e:  # noqa: BLE001
+        errors.append(f"도커: {e}")
+    if cons is not None:
+        try:
+            projects = await dsm.projects()
+        except Exception:  # noqa: BLE001
+            projects = None
+        if not include_stopped:
+            cons = [c for c in cons if c.get("running")]
+    return dsm.fmt_overview(st_data, cons, projects, services=_service_flags(), errors=errors or None)
+
+
+async def _find_container(name: str) -> tuple[dict | None, list[dict]]:
+    cons = await dsm.containers()
+    want = str(name or "").strip()
+    if not want:
+        return None, cons
+    hit = next((c for c in cons if c["name"] == want), None)
+    if hit is None:
+        hit = next((c for c in cons if c["name"].lower() == want.lower()), None)
+    return hit, cons
+
+
+def _is_self_container(c: dict) -> bool:
+    """이 MCP 서버 컨테이너를 재시작하면 연결이 끊기므로 막는다."""
+    name = str(c.get("name") or "").lower()
+    blocked = {"naver-mcp"}
+    extra = os.environ.get("MCP_CONTAINER_NAME", "").strip().lower()
+    if extra:
+        blocked.add(extra)
+    if name in blocked:
+        return True
+    host = os.environ.get("HOSTNAME", "").strip().lower()
+    cid = str(c.get("id") or "").lower()
+    return bool(host and cid) and (host.startswith(cid[:12]) or cid.startswith(host[:12]))
+
+
+@needs("nas_status")
+async def docker_containers(include_resources: bool = True) -> str:
+    """시놀로지 Container Manager(도커) 컨테이너 목록과 상태(실행/중지·건강·가동시간·이미지·프로젝트)를 보여줍니다.
+
+    Args:
+        include_resources: True면 컨테이너별 CPU·메모리 사용률도 붙임 (기본 True)
+    """
+    if not dsm.configured():
+        return "❌ DSM_URL / DSM_USER / DSM_PASSWORD 가 설정되지 않아 도커 상태를 볼 수 없어요."
+    try:
+        cons = await dsm.containers()
+    except dsm.DsmError as e:
+        return f"❌ {dsm.explain_docker_error(e)}"
+    except Exception as e:  # noqa: BLE001
+        return f"❌ 도커 상태를 가져오지 못했어요: {e}"
+    if not cons:
+        return "도커 컨테이너가 없어요."
+    res = await dsm.container_resources() if include_resources else {}
+    try:
+        projs = await dsm.projects()
+    except Exception:  # noqa: BLE001
+        projs = None
+    return dsm.fmt_containers(cons, projs, res)
+
+
+@needs("nas_status")
+async def docker_logs(name: str, lines: int = 50, keyword: str = "", level: str = "") -> str:
+    """도커 컨테이너의 최근 로그를 보여줍니다 (최신 순). 컨테이너 이름은 docker_containers 로 확인하세요.
+
+    Args:
+        name: 컨테이너 이름 (예: "naver-mcp", "traccar")
+        lines: 가져올 줄 수 (1~500, 기본 50)
+        keyword: 이 낱말이 든 줄만 (선택)
+        level: "error" / "warn" 등 로그 레벨 필터 (선택)
+    """
+    if not dsm.configured():
+        return "❌ DSM_URL / DSM_USER / DSM_PASSWORD 가 설정되지 않아 도커 로그를 볼 수 없어요."
+    try:
+        hit, cons = await _find_container(name)
+    except dsm.DsmError as e:
+        return f"❌ {dsm.explain_docker_error(e)}"
+    except Exception as e:  # noqa: BLE001
+        return f"❌ 도커 상태를 가져오지 못했어요: {e}"
+    if hit is None:
+        return f"❌ '{name}' 컨테이너가 없어요. 있는 컨테이너: " + ", ".join(c["name"] for c in cons)
+    try:
+        logs = await dsm.container_logs(hit["name"], lines=lines, keyword=keyword, level=level)
+    except dsm.DsmError as e:
+        return f"❌ {dsm.explain_docker_error(e)}"
+    except Exception as e:  # noqa: BLE001
+        return f"❌ 로그를 가져오지 못했어요: {e}"
+    if not logs:
+        return f"'{hit['name']}' 최근 로그가 없어요."
+    out = [f"# 도커 로그: {hit['name']} (최근 {len(logs)}줄 · 최신 순)"]
+    for entry in logs:
+        ts = (entry.get("created") or "")[:19].replace("T", " ")
+        stream = entry.get("stream") or ""
+        text = (entry.get("text") or "").rstrip()
+        if len(text) > 500:
+            text = text[:500] + "…"
+        out.append(f"[{ts}]" + (f" ({stream})" if stream else "") + f" {text}")
+    return "\n".join(out)
+
+
+@needs("nas_status")
+async def docker_restart(name: str, confirmed: bool = False) -> str:
+    """도커 컨테이너를 재시작합니다 (되돌리기 어려운 동작이라 confirmed=True 일 때만 실행).
+    사용자가 "○○ 컨테이너 재시작해줘"라고 해도, 먼저 무엇을 재시작할지 보여 주고 채팅에서 허락을 받은 뒤
+    confirmed=True 로 다시 부르세요. 이 MCP 서버 자신의 컨테이너(naver-mcp)는 재시작하지 않습니다.
+
+    Args:
+        name: 컨테이너 이름 (docker_containers 로 확인)
+        confirmed: 사용자가 허락했을 때만 True
+    """
+    if not dsm.configured():
+        return "❌ DSM_URL / DSM_USER / DSM_PASSWORD 가 설정되지 않아 도커를 재시작할 수 없어요."
+    try:
+        hit, cons = await _find_container(name)
+    except dsm.DsmError as e:
+        return f"❌ {dsm.explain_docker_error(e)}"
+    except Exception as e:  # noqa: BLE001
+        return f"❌ 도커 상태를 가져오지 못했어요: {e}"
+    if hit is None:
+        return f"❌ '{name}' 컨테이너가 없어요. 있는 컨테이너: " + ", ".join(c["name"] for c in cons)
+    cname = hit["name"]
+    if _is_self_container(hit):
+        return (f"⚠️ {cname} 은 이 MCP 서버가 도는 컨테이너라 여기서 재시작하면 연결이 끊겨요. "
+                "Container Manager에서 직접 재시작해 주세요.")
+    if not confirmed:
+        state = "실행 중" if hit.get("running") else "중지"
+        return (f"⚠️ '{cname}' 컨테이너를 재시작하려고 해요 (지금 상태: {state}).\n"
+                "사용자에게 먼저 물어보고, 허락하면 confirmed=True 로 다시 불러 주세요.")
+    try:
+        await dsm.restart_container(cname)
+    except dsm.DsmError as e:
+        return f"❌ {cname} 재시작 실패: {dsm.explain_docker_error(e)}"
+    except Exception as e:  # noqa: BLE001
+        return f"❌ {cname} 재시작 실패: {e}"
+    after = None
+    try:
+        after = next((c for c in await dsm.containers() if c["name"] == cname), None)
+    except Exception:  # noqa: BLE001
+        pass
+    if after is not None:
+        tail = "실행 중" if after.get("running") else "아직 중지"
+        if after.get("up_status"):
+            tail += f" ({after['up_status']})"
+    else:
+        tail = "지금 상태는 확인하지 못했어요"
+    return f"✅ {cname} 재시작했어요 — {tail}"
+
+
+@mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
+@needs("research")
+async def naver_shopping_trend(
+    mode: Literal["category", "keyword", "age", "gender", "device"] = "keyword",
+    keyword: str = "",
+    keywords: str = "",
+    category: str = "",
+    categories: str = "",
+    start_date: str = "",
+    end_date: str = "",
+    time_unit: Literal["date", "week", "month"] = "week",
+    device: str = "",
+    gender: str = "",
+    ages: str = "",
+) -> str:
+    """네이버 데이터랩 쇼핑인사이트로 쇼핑 검색 클릭 추이를 조회해 요약합니다 (스마트스토어 사입 상품 리서치용).
+
+    - mode='keyword': 한 분야 안에서 키워드 최대 5개 비교 (category="디지털/가전", keywords="무선마우스,로지텍 마우스")
+    - mode='category': 분야 최대 3개 비교 (categories="디지털/가전,생활/건강")
+    - mode='age' / 'gender' / 'device': 한 키워드의 연령(10~60)·성별(m/f)·기기(pc/mo)별 추이 (category=분야, keyword=검색어).
+      keyword 를 비우면 분야 전체의 연령·성별·기기별 추이
+
+    분야: 패션의류, 패션잡화, 화장품/미용, 디지털/가전, 가구/인테리어, 출산/육아, 식품, 스포츠/레저, 생활/건강,
+    여가/생활편의, 면세점, 도서 (이름 대신 코드 50000003 도 가능. 하위 분야는 네이버쇼핑 URL의 cat_id).
+    숫자는 기간 내 최고=100 인 상대 지수(ratio)예요.
+
+    Args:
+        mode: category(분야별) / keyword(키워드별) / age(연령별) / gender(성별) / device(기기별)
+        keyword: age/gender/device 모드에서 볼 검색어 하나
+        keywords: keyword 모드에서 비교할 검색어들 (쉼표로 구분, 최대 5개)
+        category: keyword/age/gender/device 모드의 분야 (이름 또는 코드)
+        categories: category 모드에서 비교할 분야들 (쉼표, 최대 3개)
+        start_date: 시작일 YYYY-MM-DD (비우면 최근 12주/12개월/30일)
+        end_date: 종료일 YYYY-MM-DD (비우면 오늘)
+        time_unit: date(일간) / week(주간, 기본) / month(월간)
+        device: pc / mo 기기 필터 (선택)
+        gender: m / f 성별 필터 (선택)
+        ages: 10,20,30,40,50,60 중 연령 필터 (쉼표, 선택)
+    """
+    if not datalab.configured():
+        return ("❌ NAVER_CLIENT_ID / NAVER_CLIENT_SECRET 이 없어요. 네이버 개발자센터 앱에서 "
+                "'데이터랩(쇼핑인사이트)'을 켠 키를 넣어 주세요.")
+    try:
+        res = await datalab.query(
+            mode, keyword=keyword, keywords=keywords, category=category, categories=categories,
+            start_date=start_date, end_date=end_date, time_unit=time_unit,
+            device=device, gender=gender, ages=ages,
+        )
+    except datalab.DatalabError as e:
+        return f"❌ {e}"
+    except Exception as e:  # noqa: BLE001
+        return f"❌ 네이버 데이터랩 조회 실패: {type(e).__name__}: {e}"
+    return datalab.fmt(res)
+
+
+# ---- 조건부 도구 등록 (키가 없으면 도구 목록에 나오지 않고, 런타임 설정을 넣으면 바로 켜짐) ----
+
+_CONDITIONAL_TOOLS: list[dict] = [
+    {"fn": ask_gemini, "annotations": ToolAnnotations(read_only_hint=True),
+     "when": lambda: gemini.configured(), "requires": "GEMINI_API_KEY"},
+    {"fn": ask_openrouter, "annotations": ToolAnnotations(read_only_hint=True),
+     "when": lambda: openrouter.configured(), "requires": "OPENROUTER_API_KEY"},
+    {"fn": compare_ai, "annotations": ToolAnnotations(read_only_hint=True),
+     "when": lambda: openrouter.configured(), "requires": "OPENROUTER_API_KEY"},
+    {"fn": place_search, "annotations": None,
+     "when": lambda: daum.configured(), "requires": "KAKAO_REST_KEY"},
+    {"fn": nas_status, "annotations": ToolAnnotations(read_only_hint=True),
+     "when": lambda: dsm.configured(), "requires": "DSM_URL/DSM_USER/DSM_PASSWORD"},
+    {"fn": nas_overview, "annotations": ToolAnnotations(read_only_hint=True),
+     "when": lambda: dsm.configured(), "requires": "DSM_URL/DSM_USER/DSM_PASSWORD"},
+    {"fn": docker_containers, "annotations": ToolAnnotations(read_only_hint=True),
+     "when": lambda: dsm.configured(), "requires": "DSM_URL/DSM_USER/DSM_PASSWORD"},
+    {"fn": docker_logs, "annotations": ToolAnnotations(read_only_hint=True),
+     "when": lambda: dsm.configured(), "requires": "DSM_URL/DSM_USER/DSM_PASSWORD"},
+    {"fn": docker_restart, "annotations": ToolAnnotations(read_only_hint=False, destructive_hint=True),
+     "when": lambda: dsm.configured(), "requires": "DSM_URL/DSM_USER/DSM_PASSWORD"},
+]
+
+
+def sync_tool_registration() -> list[str]:
+    """필요한 키·설정이 있는 조건부 도구만 MCP 도구 목록에 올린다 (없는 것은 내린다)."""
+    try:
+        have = {t.name for t in mcp._tool_manager.list_tools()}
+    except Exception as e:  # noqa: BLE001
+        log.warning("도구 목록 확인 실패: %s", e)
+        return []
+    active: list[str] = []
+    for spec in _CONDITIONAL_TOOLS:
+        fn = spec["fn"]
+        name = fn.__name__
+        want = bool(spec["when"]())
+        try:
+            if want and name not in have:
+                mcp.add_tool(fn, annotations=spec["annotations"])
+                have.add(name)
+            elif not want and name in have:
+                mcp.remove_tool(name)
+                have.discard(name)
+        except Exception as e:  # noqa: BLE001
+            log.warning("도구 등록/해제 실패(%s): %s", name, e)
+        if want:
+            active.append(name)
+    return active
+
+
+def _on_runtime_config_change() -> None:
+    """런타임 설정이 바뀌면 캐시를 비우고 조건부 도구 등록을 다시 맞춘다."""
+    openrouter._cache.update(t=0.0, free=[])
+    gemini._resolved.clear()
+    gemini._resolved_at.clear()
+    dsm.dsm.sid = None
+    sync_tool_registration()
+
+
+runtime_config.add_listener(_on_runtime_config_change)
+admin.register(mcp)
+sync_tool_registration()
+
+
 if OAUTH:
     from .oauth import login_get, login_post
 
@@ -1807,6 +2130,11 @@ class SecretPathAuth:
 
 
 def build_app():
+    # 저장해 둔 런타임 설정(API 키 등)을 먼저 반영한다. 키가 새로 생기면 조건부 도구도 바로 켜진다.
+    try:
+        runtime_config.load()
+    except Exception as e:  # noqa: BLE001
+        log.warning("런타임 설정 불러오기 실패: %s", e)
     app = mcp.streamable_http_app(
         streamable_http_path="/mcp",
         stateless_http=True,

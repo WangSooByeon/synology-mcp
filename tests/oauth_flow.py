@@ -73,7 +73,7 @@ def main():
 
         mom = login(c, "엄마", pw)
         assert "엄마" in call(c, mom, "whoami")
-        assert call(c, mom, "nas_status").startswith("🔒")
+        assert call(c, mom, "nas_find_files", {"keyword": "x"}).startswith("🔒")
         assert call(c, mom, "user_list").startswith("🔒")
         # 기억은 사람별로 분리
         call(c, owner, "memory_save", {"content": "주인은 커피를 좋아함", "kind": "preference"})

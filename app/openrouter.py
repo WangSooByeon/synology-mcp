@@ -10,6 +10,10 @@ import httpx
 from .config import settings
 
 API = "https://openrouter.ai/api/v1"
+# OpenRouter 무료 자동 라우터: 요청을 무료 모델 중 하나로 알아서 보내 준다.
+AUTO_FREE_MODEL = "openrouter/free"
+# 무료 모델 목록·라우터 정보 캐시 시간 (6시간)
+FREE_TTL_S = 6 * 3600
 # 무료 모델 중 이 이름이 들어간 것을 먼저 고름 (앞쪽이 우선)
 _PREFER = ("deepseek", "qwen", "llama", "gemini", "gemma", "mistral", "glm", "kimi", "gpt-oss")
 _cache: dict = {"t": 0.0, "free": []}
@@ -28,14 +32,21 @@ def _headers() -> dict:
             "HTTP-Referer": settings.public_url or "https://localhost", "X-Title": "synology-mcp"}
 
 
+def is_free_model(m: dict) -> bool:
+    """pricing.prompt == "0" 인 :free 모델인지 (이미지 등 텍스트가 아닌 모델은 제외)."""
+    mid = str(m.get("id") or "")
+    if not mid or mid == AUTO_FREE_MODEL or not mid.endswith(":free"):
+        return False
+    p = m.get("pricing") or {}
+    if str(p.get("prompt")) not in ("0", "0.0"):
+        return False
+    if str(p.get("completion")) not in ("0", "0.0"):
+        return False
+    return "text" in ((m.get("architecture") or {}).get("output_modalities") or ["text"])
+
+
 def rank_free(models: list[dict]) -> list[str]:
-    free = []
-    for m in models:
-        mid = m.get("id", "")
-        p = m.get("pricing") or {}
-        if mid.endswith(":free") or (str(p.get("prompt")) in ("0", "0.0") and str(p.get("completion")) in ("0", "0.0")):
-            if "text" in ((m.get("architecture") or {}).get("output_modalities") or ["text"]):
-                free.append(m)
+    free = [m for m in models if is_free_model(m)]
 
     def key(m):
         mid = m["id"].lower()
@@ -46,12 +57,36 @@ def rank_free(models: list[dict]) -> list[str]:
 
 
 async def free_models(client: httpx.AsyncClient) -> list[str]:
-    if _cache["free"] and time.time() - _cache["t"] < 6 * 3600:
+    if _cache["free"] and time.time() - _cache["t"] < FREE_TTL_S:
         return _cache["free"]
     r = await client.get(f"{API}/models", headers=_headers())
     r.raise_for_status()
     _cache.update(t=time.time(), free=rank_free(r.json().get("data", [])))
     return _cache["free"]
+
+
+async def free_catalog(client: httpx.AsyncClient) -> dict:
+    """무료 자동 라우터(openrouter/free)와 무료(:free) 모델 목록 — 6시간 캐시."""
+    ids = await free_models(client)
+    return {"router": AUTO_FREE_MODEL, "models": ids, "ttl_seconds": FREE_TTL_S}
+
+
+async def ping() -> str:
+    """관리 API 연결 테스트용: 키 확인 + 쓸 수 있는 무료 모델 수."""
+    if not configured():
+        raise OpenRouterError("OPENROUTER_API_KEY가 없어요.")
+    async with httpx.AsyncClient(timeout=15) as c:
+        r = await c.get(f"{API}/key", headers=_headers())
+        if r.status_code == 401:
+            raise OpenRouterError("OpenRouter 키가 잘못됐어요.")
+        if r.status_code < 400:
+            label = (r.json().get("data") or {}).get("label") or "확인됨"
+            return f"키 확인됨 ({label})"
+        r2 = await c.get(f"{API}/models", headers=_headers())
+        if r2.status_code == 401:
+            raise OpenRouterError("OpenRouter 키가 잘못됐어요.")
+        r2.raise_for_status()
+        return f"키 확인됨 (무료 모델 {len(rank_free(r2.json().get('data', [])))}개)"
 
 
 def _vendor(mid: str) -> str:
@@ -101,7 +136,16 @@ async def ask(prompt: str, system: str = "", model: str = "", max_tokens: int = 
         raise OpenRouterError("OPENROUTER_API_KEY가 설정되지 않았어요.")
     want = (model or settings.openrouter_model or "free").strip()
     async with httpx.AsyncClient(timeout=180) as c:
-        candidates = (await free_models(c))[:4] if want == "free" else [want]
+        if want == "free":
+            try:
+                candidates = (await free_models(c))[:4]
+            except httpx.HTTPError:
+                candidates = []
+            # 무료 모델 목록을 못 받았거나 모두 바쁠 때 마지막으로 무료 자동 라우터
+            if AUTO_FREE_MODEL not in candidates:
+                candidates.append(AUTO_FREE_MODEL)
+        else:
+            candidates = [want]
         if not candidates:
             raise OpenRouterError("지금 쓸 수 있는 무료 모델을 못 찾았어요. OPENROUTER_MODEL 에 모델 이름을 넣어 주세요.")
         return await _try(c, candidates, _msgs(prompt, system), max_tokens)

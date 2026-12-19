@@ -38,7 +38,21 @@ _GEN4_PAID = {"gemini-4-neon": 11, "gemini-4-carbon": 10, "gemini-4-argon": 9}
 
 
 class GeminiError(RuntimeError):
-    pass
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+def should_fallback(err: Exception) -> bool:
+    """Gemini 무료 한도(429)·제한(403)·장애(5xx)·네트워크 오류면 OpenRouter 무료 모델로 대신 답할 수 있다."""
+    if isinstance(err, GeminiError):
+        if err.status in (403, 429, 500, 502, 503, 504):
+            return True
+        msg = str(err).lower()
+        return any(k in msg for k in ("한도", "quota", "resource exhausted", "429", "503", "과부하", "오류 5"))
+    if isinstance(err, httpx.HTTPStatusError):
+        return err.response.status_code in (403, 429, 500, 502, 503, 504)
+    return isinstance(err, httpx.HTTPError)
 
 
 def configured() -> bool:
@@ -162,15 +176,27 @@ def _request_body(prompt: str, system: str, google_search: bool, max_tokens: int
 
 def _error(resp: httpx.Response) -> GeminiError:
     if resp.status_code == 429:
-        return GeminiError("Gemini 사용 한도를 넘었어요 (무료 한도). 잠시 후 다시 해 주세요.")
+        return GeminiError("Gemini 사용 한도를 넘었어요 (무료 한도). 잠시 후 다시 해 주세요.", status=429)
     if resp.status_code in (400, 401, 403) and "API key" in resp.text:
-        return GeminiError("Gemini API 키가 잘못됐어요. 키를 다시 확인해 주세요.")
+        return GeminiError("Gemini API 키가 잘못됐어요. 키를 다시 확인해 주세요.", status=resp.status_code)
     msg = ""
     try:
         msg = resp.json().get("error", {}).get("message", "")
     except ValueError:
         pass
-    return GeminiError(f"Gemini 오류 {resp.status_code}: {msg[:300]}")
+    return GeminiError(f"Gemini 오류 {resp.status_code}: {msg[:300]}", status=resp.status_code)
+
+
+async def ping() -> str:
+    """관리 API 연결 테스트용: 모델 목록을 1개만 받아 키가 살아 있는지 확인한다."""
+    if not configured():
+        raise GeminiError("GEMINI_API_KEY가 없어요.")
+    async with httpx.AsyncClient(timeout=15) as client:
+        r = await client.get(f"{API}/models", headers=_headers(), params={"pageSize": 1})
+    if r.status_code >= 400:
+        raise _error(r)
+    n = len(r.json().get("models", []))
+    return f"키 확인됨 (모델 목록 조회 {n}건)"
 
 
 def _retry_next(resp: httpx.Response) -> bool:
