@@ -17,7 +17,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp_types import ToolAnnotations
 
 from . import extract, naver, websearch
-from . import admin, comments, daum, datalab, dsm, gemini, openrouter, runtime_config, shopping, geocode, memory, nasfiles, obsidian, photos, pricewatch, tavily, traccar, users, youtube
+from . import admin, audit, backup, calendar_sync, comments, daum, datalab, docsearch, dsm, gemini, openrouter, research_watch, rss, runtime_config, shopping, geocode, memory, nasfiles, obsidian, photos, pricewatch, tavily, traccar, users, youtube
 from . import research as rs
 from .config import settings
 from .text import truncate
@@ -1054,14 +1054,16 @@ async def photo_organize_plan(
 
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
 @needs("photos")
-async def photo_find_duplicates(folder: str = "") -> str:
+async def photo_find_duplicates(folder: str = "", similar: bool = False) -> str:
     """내용이 완전히 같은 사진·동영상(바이트 단위 동일)을 찾아, 하나만 남기고 나머지를 '_중복확인' 폴더로 옮기는 '계획'을 만듭니다.
+    similar=True 면 리사이즈·재압축된 유사 사진(perceptual hash)까지 찾아 계획에 포함합니다.
     파일은 바꾸지 않으며, 절대 지우지 않습니다. 사용자 승인 후 photo_apply 로 실행하세요.
 
     Args:
         folder: 검사할 폴더 (비우면 사진 폴더 전체, 파일이 많으면 오래 걸려요)
+        similar: True면 유사 사진(리사이즈/압축 사본)까지 포함
     """
-    return await _photo(lambda: photos.fmt_plan(photos.plan_duplicates(folder)))
+    return await _photo(lambda: photos.fmt_plan(photos.plan_duplicates(folder, similar=similar)))
 
 
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False))
@@ -1785,6 +1787,7 @@ def _service_flags() -> list[str]:
         f"Traccar: {mark(bool(settings.traccar_url and (settings.traccar_token or settings.traccar_user)))}",
         f"DSM: {mark(dsm.configured())}",
         f"관리 API(/api/admin): {mark(bool(admin.admin_token()))}",
+        f"캘린더(CalDAV): {mark(calendar_sync.configured())}",
     ]
 
 
@@ -2015,6 +2018,218 @@ async def naver_shopping_trend(
     return datalab.fmt(res)
 
 
+
+# ---- 새 기능: 감사·백업·RSS·리서치 워치·문서 검색·캘린더 ---------------------------
+
+
+@mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
+@needs("admin")
+async def audit_dashboard(days: int = 7, user: str = "", tool: str = "", limit: int = 50) -> str:
+    """감사 로그와 사용량을 보여줍니다 (주인만). 누가 어떤 도구를 얼마나 썼는지, 실패 수, AI 사용량·쿼터 현황.
+
+    Args:
+        days: 최근 며칠 (기본 7)
+        user: 특정 사용자만 (선택)
+        tool: 특정 도구만 (선택)
+        limit: 최근 기록 표시 수
+    """
+    return await asyncio.to_thread(lambda: audit.fmt(audit.query(days, user, tool, limit)))
+
+
+@mcp.tool()
+@needs("admin")
+async def backup_export(password: str, name: str = "") -> str:
+    """서버 데이터(계정·기억·설정 DB)를 비밀번호로 암호화한 백업 파일로 내보냅니다 (주인만).
+    파일은 DATA_DIR/backups/ 안에 저장됩니다. 비밀번호를 잊으면 복원할 수 없으니 따로 보관하세요.
+
+    Args:
+        password: 백업 암호화 비밀번호
+        name: 파일 이름 (선택, 비우면 날짜로 자동)
+    """
+    try:
+        r = await asyncio.to_thread(backup.export_backup, password, name)
+    except backup.BackupError as e:
+        return f"❌ {e}"
+    return r.get("message") or f"✅ 백업 만들었어요: {r.get('name')} ({r.get('size', 0):,}바이트)"
+
+
+@mcp.tool()
+@needs("admin")
+async def backup_list() -> str:
+    """만들어 둔 백업 파일 목록을 보여줍니다 (주인만)."""
+    items = await asyncio.to_thread(backup.list_backups)
+    if not items:
+        return "백업 파일이 없어요. backup_export 로 먼저 만드세요."
+    lines = ["# 백업 목록", ""]
+    for it in items:
+        lines.append(f"- `{it.get('name')}` · {it.get('size', 0):,}바이트 · {it.get('modified', '')}")
+    return "\n".join(lines)
+
+
+@mcp.tool()
+@needs("admin")
+async def backup_import(name: str, password: str, confirmed: bool = False) -> str:
+    """암호화 백업을 복원합니다 (주인만). confirmed=False면 내용 미리보기만 하고 아무것도 바꾸지 않습니다.
+    복원하면 현재 데이터는 먼저 backups/pre-restore-* 로 복사해 두고, 끝나면 서버 재시작을 권합니다.
+    백업 파일은 DATA_DIR/backups/ 안에 있어야 합니다.
+
+    Args:
+        name: 백업 파일 이름 (backup_list 참고)
+        password: 백업 비밀번호
+        confirmed: 사용자가 복원을 승인했을 때만 True
+    """
+    try:
+        r = await asyncio.to_thread(backup.import_backup, name, password, confirmed)
+    except backup.BackupError as e:
+        return f"❌ {e}"
+    if r.get("preview"):
+        files = ", ".join(f.get("name", "") if isinstance(f, dict) else str(f) for f in r.get("files", []))
+        return (f"📦 백업 미리보기: 파일 {len(r.get('files', []))}개 ({files})\n"
+                "아직 아무것도 바꾸지 않았어요. 사용자에게 확인받고 confirmed=True 로 다시 부르세요.")
+    return r.get("message") or "✅ 복원했어요. 서버를 재시작해 주세요."
+
+
+@mcp.tool()
+@needs("research")
+async def rss_add(url: str, title: str = "") -> str:
+    """RSS/Atom 피드를 구독합니다. 구독한 피드는 rss_digest 와 아침 브리핑에 요약이 들어갑니다.
+
+    Args:
+        url: 피드 주소 (https://...)
+        title: 표시 이름 (선택)
+    """
+    try:
+        f = await asyncio.to_thread(rss.add_feed, users.me().name, url, title)
+    except Exception as e:  # noqa: BLE001
+        return f"❌ {e}"
+    return ("✅ 구독했어요: " if f.get("created") else "이미 구독 중이에요: ") + rss.fmt_feed(f)
+
+
+@mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
+@needs("research")
+async def rss_list() -> str:
+    """내 RSS 구독 목록을 보여줍니다."""
+    feeds = await asyncio.to_thread(rss.list_feeds, users.me().name)
+    if not feeds:
+        return "구독한 피드가 없어요. rss_add 로 추가하세요."
+    return "# RSS 구독\n\n" + "\n".join(f"- {rss.fmt_feed(f)}" for f in feeds)
+
+
+@mcp.tool()
+@needs("research")
+async def rss_remove(feed: str) -> str:
+    """RSS 구독을 해제합니다.
+
+    Args:
+        feed: 구독 번호(rss_list 참고) 또는 피드 주소
+    """
+    ok = await asyncio.to_thread(rss.remove_feed, users.me().name, feed)
+    return "✅ 구독 해제했어요." if ok else "그 구독이 없어요."
+
+
+@mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
+@needs("research")
+async def rss_digest(per_feed: int = 3) -> str:
+    """구독한 RSS 피드들의 최신 글을 모아 요약해 보여줍니다.
+
+    Args:
+        per_feed: 피드마다 보여줄 글 수
+    """
+    return await rss.digest(users.me().name, max(1, min(per_feed, 10)))
+
+
+@mcp.tool()
+@needs("research")
+async def research_watch_add(query: str, mode: Literal["general", "product"] = "general") -> str:
+    """키워드를 정기 리서치 워치에 등록합니다. 몇 시간마다 검색해 협찬 아닌 새 글이 나오면 알림으로 알려 줍니다.
+
+    Args:
+        query: 지켜볼 검색어
+        mode: general(일반) 또는 product(상품)
+    """
+    try:
+        w = await asyncio.to_thread(research_watch.add_watch, users.me().name, query, mode)
+    except Exception as e:  # noqa: BLE001
+        return f"❌ {e}"
+    return ("✅ 워치 등록했어요: " if w.get("created") else "이미 등록돼 있어요: ") + research_watch.fmt_watch(w)
+
+
+@mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
+@needs("research")
+async def research_watch_list() -> str:
+    """내 정기 리서치 워치 목록을 보여줍니다."""
+    items = await asyncio.to_thread(research_watch.list_watches, users.me().name)
+    if not items:
+        return "등록된 워치가 없어요. research_watch_add 로 추가하세요."
+    return "# 리서치 워치\n\n" + "\n".join(f"- {research_watch.fmt_watch(w)}" for w in items)
+
+
+@mcp.tool()
+@needs("research")
+async def research_watch_remove(watch_id: int) -> str:
+    """정기 리서치 워치를 삭제합니다.
+
+    Args:
+        watch_id: 워치 번호 (research_watch_list 참고)
+    """
+    ok = await asyncio.to_thread(research_watch.remove_watch, users.me().name, watch_id)
+    return "✅ 삭제했어요." if ok else "그 워치가 없어요."
+
+
+@mcp.tool()
+@needs("nas_files")
+async def nas_doc_index(folder: str = "") -> str:
+    """NAS 공유 폴더의 문서(txt/md/csv/log/json/pdf)를 검색용으로 색인합니다. 바뀐 파일만 다시 색인합니다.
+
+    Args:
+        folder: 색인할 폴더 (비우면 공유 폴더 전체)
+    """
+    try:
+        r = await asyncio.to_thread(docsearch.index_documents, folder)
+    except Exception as e:  # noqa: BLE001
+        return f"❌ 색인 실패: {e}"
+    return docsearch.fmt_index(r)
+
+
+@mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
+@needs("nas_files")
+async def nas_doc_search(query: str, limit: int = 10) -> str:
+    """색인된 NAS 문서에서 내용을 검색해 출처(파일 경로)와 함께 보여줍니다. 먼저 nas_doc_index 가 필요할 수 있어요.
+
+    Args:
+        query: 찾을 내용
+        limit: 결과 수
+    """
+    results = await asyncio.to_thread(docsearch.search, query, max(1, min(limit, 30)))
+    if not results:
+        return "찾은 문서가 없어요. nas_doc_index 로 색인을 먼저 만들거나 갱신해 보세요."
+    return docsearch.fmt(results)
+
+
+@needs("calendar")
+async def calendar_today() -> str:
+    """오늘 캘린더 일정을 보여줍니다 (CalDAV 설정 시에만 도구 목록에 표시)."""
+    try:
+        events = await calendar_sync.today()
+    except calendar_sync.CalendarError as e:
+        return f"❌ {e}"
+    return calendar_sync.fmt(events, "오늘 일정")
+
+
+@needs("calendar")
+async def calendar_upcoming(days: int = 7) -> str:
+    """다가오는 캘린더 일정을 보여줍니다 (CalDAV 설정 시에만 도구 목록에 표시).
+
+    Args:
+        days: 오늘부터 며칠까지 (기본 7)
+    """
+    try:
+        events = await calendar_sync.upcoming(max(1, min(days, 31)))
+    except calendar_sync.CalendarError as e:
+        return f"❌ {e}"
+    return calendar_sync.fmt(events, f"다가오는 {days}일 일정")
+
+
 # ---- 조건부 도구 등록 (키가 없으면 도구 목록에 나오지 않고, 런타임 설정을 넣으면 바로 켜짐) ----
 
 _CONDITIONAL_TOOLS: list[dict] = [
@@ -2036,6 +2251,10 @@ _CONDITIONAL_TOOLS: list[dict] = [
      "when": lambda: dsm.configured(), "requires": "DSM_URL/DSM_USER/DSM_PASSWORD"},
     {"fn": docker_restart, "annotations": ToolAnnotations(read_only_hint=False, destructive_hint=True),
      "when": lambda: dsm.configured(), "requires": "DSM_URL/DSM_USER/DSM_PASSWORD"},
+    {"fn": calendar_today, "annotations": ToolAnnotations(read_only_hint=True),
+     "when": lambda: calendar_sync.configured(), "requires": "CALDAV_URL/CALDAV_USER/CALDAV_PASSWORD"},
+    {"fn": calendar_upcoming, "annotations": ToolAnnotations(read_only_hint=True),
+     "when": lambda: calendar_sync.configured(), "requires": "CALDAV_URL/CALDAV_USER/CALDAV_PASSWORD"},
 ]
 
 
@@ -2138,12 +2357,14 @@ def build_app():
 
         task = asyncio.create_task(pricewatch.loop())
         btask = asyncio.create_task(briefings.loop())
+        wtask = asyncio.create_task(research_watch.loop())
         try:
             async with orig(a) as state:
                 yield state
         finally:
             task.cancel()
             btask.cancel()
+            wtask.cancel()
             from . import webcontrol
 
             await webcontrol.close_all()

@@ -140,6 +140,12 @@ class Settings:
     # 기본값은 비어 있음(CORS 허용 안 함). 필요할 때만 명시적으로 넣고, "*"는 전부 허용이라 비권장.
     admin_cors_origins: str = field(default_factory=lambda: os.environ.get("ADMIN_CORS_ORIGINS", "").strip())
 
+    # ---- 캘린더 (CalDAV, 선택) ----
+    # 시놀로지 캘린더/Nextcloud 등 CalDAV 캘린더 컬렉션 주소. 비워 두면 캘린더 도구가 숨겨져요.
+    caldav_url: str = field(default_factory=lambda: os.environ.get("CALDAV_URL", "").strip())
+    caldav_user: str = field(default_factory=lambda: os.environ.get("CALDAV_USER", "").strip())
+    caldav_password: str = field(default_factory=lambda: os.environ.get("CALDAV_PASSWORD", "").strip())
+
     @property
     def oauth_configured(self) -> bool:
         """OAuth 로그인(OWNER_PASSWORD + PUBLIC_URL)이 켜지는 조건."""

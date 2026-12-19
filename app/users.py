@@ -45,6 +45,7 @@ PERMS = {
     "location": "위치 기록(Traccar) 보기 — 허용된 기기만",
     "browser": "NAS 브라우저 직접 조작 (사이트 열기·누르기·입력)",
     "claude": "카톡 챗봇에서 주인 키로 Claude 쓰기 (돈이 들어요)",
+    "calendar": "캘린더 일정 보기 (CalDAV)",
     "admin": "사용자 추가/삭제",
 }
 DEFAULT_PERMS = ["research", "memory", "price"]

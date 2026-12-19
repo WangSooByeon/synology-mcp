@@ -24,9 +24,9 @@ Claude나 Gemini가 **네이버 블로그·쇼핑·웹을 직접 검색하고 �
 | 최저가 추적 | `shop_search` / `product_price` / `price_watch_add` / `price_watch_list` / `price_history` / `price_watch_remove` | 상품 등록 → NAS가 몇 시간마다 최저가 확인(네이버 쇼핑 → 막히면 다나와) → 내려가면 폰으로 알림. 상품 페이지 주소(다나와·11번가·G마켓·스마트스토어 등)를 주면 그 가격을 직접 추적 |
 | NAS 파일 | `nas_find_files` / `nas_list_folder` / `nas_read_file` / `nas_save_note` / `nas_download` | 연결한 공유 폴더에서 파일 찾기·읽기, 리서치 결과를 NAS에 저장, 인터넷 파일(ISO 등)을 NAS로 내려받기 |
 | NAS 상태 | `nas_status` | CPU·메모리, 볼륨 용량, 디스크 온도·SMART |
-| 사진 정리 | `photo_organize_plan` / `photo_find_duplicates` / `photo_apply` / `photo_undo` | 촬영일별 폴더 정리, 날짜형 이름 바꾸기, 똑같은 사진 찾기. **항상 계획을 먼저 보여주고 승인 후 실행**, 되돌리기 가능, 삭제 없음 |
+| 사진 정리 | `photo_organize_plan` / `photo_find_duplicates` / `photo_apply` / `photo_undo` | 촬영일별 폴더 정리, 날짜형 이름 바꾸기, 똑같은 사진 찾기(`similar=True`면 리사이즈·압축된 유사 사진까지). **항상 계획을 먼저 보여주고 승인 후 실행**, 되돌리기 가능, 삭제 없음 |
 | NAS 요약·도커 | `nas_overview` / `docker_containers` / `docker_logs` / `docker_restart` | NAS 한눈에 요약(시스템+도커+서비스 연결), Container Manager 컨테이너 목록·리소스, 최근 로그, 재시작(`confirmed=True` 일 때만, 이 서버 자신의 컨테이너는 막음). DSM 설정 시에만 도구 목록에 표시 |
-| 관리 API (HTTP) | `GET /api/admin/status` · `GET/POST /api/admin/config` · `POST /api/admin/test` · `GET/POST/DELETE /api/admin/users` · `POST/DELETE /api/admin/chat` | 피클 미니앱 대시보드·NAS AI 채팅용. `ADMIN_API_TOKEN` Bearer 인증, API 키를 `DATA_DIR/runtime_config.json`에 저장해 재빌드 없이 즉시 반영, 연동 연결 테스트, 사용자 관리, AI 채팅(무료 모델 우선, MCP 도구 자동 호출) |
+| 관리 API (HTTP) | `GET /api/admin/status` · `GET/POST /api/admin/config` · `POST /api/admin/test` · `GET/POST/DELETE /api/admin/users` · `POST/DELETE /api/admin/chat` · `GET /api/admin/audit` | 피클 미니앱 대시보드·NAS AI 채팅용. `ADMIN_API_TOKEN` Bearer 인증, API 키를 `DATA_DIR/runtime_config.json`에 저장해 재빌드 없이 즉시 반영, 연동 연결 테스트, 사용자 관리, AI 채팅(무료 모델 우선, MCP 도구 자동 호출) |
 | 위치 기록 | `location_devices` / `location_now` / `location_timeline` / `location_export` | Traccar에 쌓인 휴대폰 위치로 날짜별 머문 곳(식당·카페 이름까지)·이동 거리 정리, 여행 일지, GPX·지도 파일을 NAS(원드라이브 동기화 폴더)에 저장 |
 | 알림 | `kakao_alert_connect` / `kakao_alert_disconnect` / `my_alerts` / `notify_test` / `telegram_find_chat_ids` | Claude 안 알림함(텔레그램·ntfy 없어도 가격 알림이 쌓이고, 다른 도구를 쓸 때 "🔔 새 알림"으로 알려 줌), 텔레그램·ntfy 시험 알림과 원인 안내, 봇에게 말 건 사람의 chat id 찾기 (가족 등록용) |
 | 도움말 | `help` / `set_my_alerts` | 로그인한 사람 권한에 맞춘 기능 안내·예시 문장, 내 알림(ntfy·텔레그램) 직접 설정 |
@@ -35,6 +35,11 @@ Claude나 Gemini가 **네이버 블로그·쇼핑·웹을 직접 검색하고 �
 | 노트 | `obsidian_search` / `obsidian_list` / `obsidian_read` / `obsidian_write` | 옵시디언 보관함 노트 검색·목록·읽기·쓰기 |
 | 브리핑 | `briefing_status` / `briefing_run` / `briefing_toggle` | 정기 브리핑 상태 확인·즉시 실행·켜고 끄기 (주인) |
 | 카톡 | `kakao_chat_link` / `kakao_chat_history` / `send_me_message` | 카톡 챗봇 연결·대화 기록·나에게 메시지 보내기 |
+| 감사·백업 | `audit_dashboard` / `backup_export` / `backup_list` / `backup_import` | 누가 어떤 도구를 얼마나 썼는지 감사 로그·사용량 대시보드, 서버 데이터 암호화 백업/복원 (주인만). 관리 API `GET /api/admin/audit` 로도 조회 |
+| RSS | `rss_add` / `rss_list` / `rss_remove` / `rss_digest` | RSS/Atom 피드 구독과 최신 글 요약. 아침 브리핑에도 포함 |
+| 리서치 워치 | `research_watch_add` / `research_watch_list` / `research_watch_remove` | 키워드를 몇 시간마다 검색해 협찬 아닌 새 글만 알림 |
+| 문서 검색 | `nas_doc_index` / `nas_doc_search` | NAS 문서(txt/md/csv/log/json/pdf) 색인 후 출처 인용 검색 |
+| 캘린더 | `calendar_today` / `calendar_upcoming` | CalDAV 일정 조회 (`CALDAV_URL`/`CALDAV_USER`/`CALDAV_PASSWORD` 설정 시에만 표시), 아침 브리핑 포함 |
 | 기타 | `nas_download_status` / `nas_download_cancel` / `naver_api_check` | 다운로드 진행 상태, 네이버 API 키 연결 확인 |
 
 협찬 판별은 "소정의 원고료", "제품을 제공받아", "쿠팡 파트너스", "체험단" 같은 표기를 찾아서 합니다. "내돈내산" 표기는 반대로 표시해 줍니다.

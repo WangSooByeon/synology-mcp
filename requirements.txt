@@ -10,3 +10,5 @@ pillow>=11
 pillow-heif>=0.20
 markdown-it-py>=3.0
 anthropic>=2.20
+cryptography>=42
+pypdf>=4
