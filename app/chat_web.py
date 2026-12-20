@@ -241,6 +241,7 @@ details.token-login button{padding:12px;border:0;border-radius:12px;background:#
 .top-actions{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
 .ghost{border:1px solid var(--line);background:#fff;border-radius:10px;padding:5px 8px;font-size:13px;font-weight:700;color:#374151}
 .ghost:active{background:#f1f2f8}
+.banner[hidden]{display:none!important}
 .banner{background:#eef2ff;border-bottom:1px solid #dbe1ff;padding:6px 10px;font-size:13px;display:flex;gap:10px;align-items:center;justify-content:space-between}
 .banner button{border:0;background:var(--brand);color:#fff;border-radius:11px;padding:9px 12px;font-weight:800;font-size:15px;white-space:nowrap}
 .banner .close{border:0;background:transparent;color:var(--muted);font-size:20px;padding:0 4px}
