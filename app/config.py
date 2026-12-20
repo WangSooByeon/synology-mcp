@@ -105,7 +105,10 @@ class Settings:
     openrouter_model: str = field(default_factory=lambda: os.environ.get("OPENROUTER_MODEL", "free").strip())
     # ---- Gemini (두 번째 의견) ---- https://aistudio.google.com/apikey
     gemini_api_key: str = field(default_factory=lambda: os.environ.get("GEMINI_API_KEY", "").strip())
+    # ---- Groq (선택, 무료) ---- https://console.groq.com/keys
     groq_api_key: str = field(default_factory=lambda: os.environ.get("GROQ_API_KEY", "").strip())
+    # llama-3.3-70b-versatile 은 2026-08-16 종료됨. Groq 공식 권장 대체 모델이 기본값
+    groq_model: str = field(default_factory=lambda: os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b").strip())
     # auto = 그때그때 최신 무료·빠른 모델(Gemini Helium → Hydrogen → Flash), pro = 가장 똑똑한 모델(Gemini Carbon), 또는 모델 이름 직접
     gemini_model: str = field(default_factory=lambda: os.environ.get("GEMINI_MODEL", "auto").strip())
     # ---- 카카오톡 채널 챗봇 (카카오 i 오픈빌더 스킬 서버) ----
