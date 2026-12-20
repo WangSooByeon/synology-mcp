@@ -331,7 +331,7 @@ async def _openrouter_tool_models(c: httpx.AsyncClient) -> list[str]:
 async def _oai_loop(c: httpx.AsyncClient, url: str, headers: dict, model: str, user: users.User,
                     history: list[dict], text: str, tools: list[dict],
                     trace: dict | None = None, system_text: str | None = None,
-                    max_tokens: int = 2048) -> str:
+                    max_tokens: int = 2048, temperature: float | None = None) -> str:
     if trace is not None:
         trace["model"] = model
     fns = [{"type": "function", "function": {"name": t["name"], "description": t["description"],
@@ -341,11 +341,13 @@ async def _oai_loop(c: httpx.AsyncClient, url: str, headers: dict, model: str, u
                         *history, {"role": "user", "content": text}]
     for step in range(MAX_STEPS + 1):
         body: dict = {"model": model, "messages": msgs, "max_tokens": max_tokens}
+        if temperature is not None:
+            body["temperature"] = temperature
         if fns and step < MAX_STEPS:
             body["tools"] = fns
         r = await c.post(url, headers=headers, json=body)
         if r.status_code >= 400:
-            raise AgentError(f"{model}: {r.status_code} {r.text[:150]}")
+            raise AgentError(f"{model}: {r.status_code} {_api_error_text(r)}")
         data = r.json()
         if data.get("error"):
             raise AgentError(f"{model}: {str(data['error'])[:150]}")
@@ -372,6 +374,31 @@ _cooldown: dict[str, float] = {}
 
 def _cooling(model: str) -> bool:
     return time.time() < _cooldown.get(model, 0)
+
+
+def _api_error_text(r: httpx.Response) -> str:
+    """API 오류 본문에서 사람이 읽을 이유만 뽑는다 (Groq·Gemini·OpenRouter 모양이 다 달라서)."""
+    try:
+        data = r.json()
+    except ValueError:
+        return r.text[:150]
+    if isinstance(data, list) and data:
+        data = data[0]
+    err = data.get("error") if isinstance(data, dict) else None
+    if not isinstance(err, dict):
+        return r.text[:150]
+    msg = str(err.get("message") or "")
+    raw = (err.get("metadata") or {}).get("raw") if isinstance(err.get("metadata"), dict) else None
+    if raw:  # OpenRouter: 실제 모델 회사가 준 이유
+        msg += f" ({str(raw)[:80]})"
+    failed = err.get("failed_generation")
+    if failed:  # Groq: 모델이 잘못 만든 도구 호출
+        msg += f" [모델이 만든 것: {str(failed)[:80]}]"
+    return msg[:200] or r.text[:150]
+
+
+GROQ_HINT = ("\n\n[도구 규칙] 위 도구 목록에 있는 이름만 부르세요. browser.search, python 같은 다른 도구는 없어요. "
+             "인자는 각 도구 설명의 형식(JSON)을 그대로 지키세요.")
 
 
 async def _cached_tool(user: users.User, name: str, args: dict, trace: dict | None) -> str:
@@ -418,6 +445,27 @@ def _note_failure(model: str, err: Exception) -> None:
         _cooldown[model] = time.time() + _COOLDOWN_SEC
 
 
+_NEWS_WORDS = ("뉴스", "소식", "속보", "헤드라인")
+
+
+async def _news_fallback(user: users.User, text: str) -> str:
+    """AI가 모두 붐빌 때 뉴스 질문이면 네이버 뉴스 최신 목록이라도 보여 준다 (AI 요약 없이)."""
+    if not any(w in text for w in _NEWS_WORDS) or not user.can("research"):
+        return ""
+    q = text
+    for w in ("최신", "찾아줘", "알려줘", "보여줘", "검색해줘", "좀", "?", "요"):
+        q = q.replace(w, " ")
+    q = " ".join(q.split()) or "뉴스"
+    try:
+        out, failed = await asyncio.wait_for(
+            run_tool(user, "naver_search", {"query": q, "kind": "news", "count": 7, "sort": "date"}), timeout=15)
+    except Exception:  # noqa: BLE001
+        return ""
+    if failed or not out or out.startswith("❌"):
+        return ""
+    return "무료 AI들이 지금 모두 붐벼서, AI 요약 없이 네이버 최신 뉴스 목록만 먼저 보여 드려요.\n\n" + out[:3000]
+
+
 async def _free(user: users.User, history: list[dict], text: str, tools: list[dict],
                 trace: dict | None = None, system_text: str | None = None) -> tuple[str, str]:
     errors: list[str] = []
@@ -431,16 +479,21 @@ async def _free(user: users.User, history: list[dict], text: str, tools: list[di
                       cap: float, **kw) -> str:
         tried.add(prov)
         hist, tl = kw.pop("hist", history), kw.pop("tl", tools)
+        sys_text = (system_text or system_prompt(user)) + kw.pop("hint", "")
         for retry in range(2):
             try:
                 return await asyncio.wait_for(
                     _oai_loop(c, url, headers, model, user, hist, text, tl,
-                              trace=trace, system_text=system_text, **kw),
+                              trace=trace, system_text=sys_text, **kw),
                     timeout=max(10, min(cap, deadline - time.time())))
             except Exception as e:  # noqa: BLE001
                 # 503(잠깐 붐빔)은 3초 쉬고 한 번만 다시. 한도 초과(429)는 다시 해도 안 되니 바로 넘어간다.
                 if retry == 0 and " 503" in str(e) and deadline - time.time() > 20:
                     await asyncio.sleep(3)
+                    continue
+                # Groq: 모델이 도구 호출 형식을 틀리면 400. Groq 안내대로 온도를 낮춰 한 번 더.
+                if retry == 0 and " 400" in str(e) and "tool call" in str(e).lower() and deadline - time.time() > 20:
+                    kw["temperature"] = 0.2
                     continue
                 _note_failure(model, e)
                 errors.append(f"{prov} {model}: {_err_text(e)}"[:140])
@@ -457,7 +510,7 @@ async def _free(user: users.User, history: list[dict], text: str, tools: list[di
                     # Groq 무료는 분당 8천 토큰이라 도구 설명·대화 기록을 줄여서 보낸다
                     out = await attempt("Groq", c, "https://api.groq.com/openai/v1/chat/completions",
                                         {"Authorization": f"Bearer {settings.groq_api_key}"}, model, 60,
-                                        hist=history[-4:], tl=_slim_tools(tools), max_tokens=1024)
+                                        hist=history[-4:], tl=_slim_tools(tools), max_tokens=1024, hint=GROQ_HINT)
                     if out:
                         return out, "groq"
             if settings.gemini_api_key:
@@ -510,6 +563,9 @@ async def _free(user: users.User, history: list[dict], text: str, tools: list[di
         elif prov not in tried and not any(e.startswith(prov) for e in errors):
             errors.append(f"{prov}: 시간이 모자라 못 물어봄")
     log.warning("무료 AI 실패: %s", errors)
+    fallback = await _news_fallback(user, text)
+    if fallback:
+        return fallback, "search-only"
     # 회사마다 하나씩 보여 줘야 어디가 막혔는지 알 수 있다
     seen: dict[str, str] = {}
     for e in errors:
