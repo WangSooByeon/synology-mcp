@@ -544,7 +544,7 @@ APP_JS = r"""(function () {
 })();
 """
 
-SW_JS = r"""const CACHE = 'nas-ai-chat-v1';
+SW_JS = r"""const CACHE = 'nas-ai-chat-v2';
 const SHELL = ['/chat/style.css', '/chat/app.js', '/chat/icon.svg', '/chat/manifest.json'];
 
 self.addEventListener('install', (e) => {
