@@ -88,6 +88,11 @@ def test_chat_manifest_and_icon(data_dir, setting):
     sw = c.get("/chat/sw.js")
     assert sw.headers.get("service-worker-allowed") == "/chat"
     assert "fetch" in sw.text
+    # 배너 CSS 수정이 옛 캐시에 갇히지 않도록: 캐시 버전 올림 + CSS/JS 네트워크 우선
+    assert "nas-ai-chat-v3" in sw.text
+    assert "networkFirst" in sw.text and "/chat/style.css" in sw.text
+    js = c.get("/chat/app.js")
+    assert "reg.update()" in js.text
 
 
 def test_chat_routes_registered_on_server():

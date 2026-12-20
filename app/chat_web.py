@@ -537,7 +537,9 @@ APP_JS = r"""(function () {
 
   if ('serviceWorker' in navigator) {
     window.addEventListener('load', function () {
-      navigator.serviceWorker.register('/chat/sw.js', { scope: '/chat' }).catch(function () {});
+      navigator.serviceWorker.register('/chat/sw.js', { scope: '/chat' })
+        .then(function (reg) { return reg.update(); })
+        .catch(function () {});
     });
   }
 
@@ -545,7 +547,7 @@ APP_JS = r"""(function () {
 })();
 """
 
-SW_JS = r"""const CACHE = 'nas-ai-chat-v2';
+SW_JS = r"""const CACHE = 'nas-ai-chat-v3';
 const SHELL = ['/chat/style.css', '/chat/app.js', '/chat/icon.svg', '/chat/manifest.json'];
 
 self.addEventListener('install', (e) => {
@@ -567,6 +569,18 @@ self.addEventListener('fetch', (e) => {
   if (url.origin !== location.origin) return;
   if (url.pathname.startsWith('/api/')) return;   // API 응답은 절대 캐시하지 않는다
   if (req.mode === 'navigate' || url.pathname === '/chat' || url.pathname === '/chat/') return; // 개인 HTML 도 캐시하지 않는다
+  // 화면 코드(CSS/JS)는 네트워크 우선: 배포하면 캐시 버전을 안 올려도 바로 반영되고,
+  // 오프라인일 때만 캐시로 떨어진다. 아이콘 등은 캐시 우선.
+  const networkFirst = url.pathname === '/chat/style.css' || url.pathname === '/chat/app.js';
+  if (networkFirst) {
+    e.respondWith(
+      fetch(req).then((res) => {
+        if (res && res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(req, copy)); }
+        return res;
+      }).catch(() => caches.match(req))
+    );
+    return;
+  }
   e.respondWith(
     caches.match(req).then((hit) => hit || fetch(req).then((res) => {
       if (res && res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(req, copy)); }
