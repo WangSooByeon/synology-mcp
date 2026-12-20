@@ -474,16 +474,27 @@ async def _news_fallback(user: users.User, text: str) -> str:
         q = q.replace(w, " ")
     q = " ".join(q.split()) or "뉴스"
     if settings.naver_search_enabled:
-        name, args, label = "naver_search", {"query": q, "kind": "news", "count": 7, "sort": "date"}, "네이버 최신 뉴스"
-    else:
-        name, args, label = "web_search", {"query": f"오늘 {q}" if q == "뉴스" else f"{q} 뉴스", "count": 7}, "최신 뉴스"
+        try:
+            out, failed = await asyncio.wait_for(
+                run_tool(user, "naver_search", {"query": q, "kind": "news", "count": 7, "sort": "date"}), timeout=15)
+        except Exception:  # noqa: BLE001
+            out, failed = "", True
+        if out and not failed and not out.startswith("❌") and "결과가 없어요" not in out:
+            return "무료 AI들이 지금 모두 붐벼서, AI 요약 없이 네이버 최신 뉴스 목록만 먼저 보여 드려요.\n\n" + out[:3000]
+    from . import websearch
+
     try:
-        out, failed = await asyncio.wait_for(run_tool(user, name, args), timeout=15)
+        items = await asyncio.wait_for(websearch.news("오늘 주요 뉴스" if q == "뉴스" else q, 7), timeout=20)
     except Exception:  # noqa: BLE001
         return ""
-    if failed or not out or out.startswith("❌") or "결과가 없어요" in out:
+    if not items:
         return ""
-    return f"무료 AI들이 지금 모두 붐벼서, AI 요약 없이 {label} 목록만 먼저 보여 드려요.\n\n" + out[:3000]
+    lines = ["무료 AI들이 지금 모두 붐벼서, AI 요약 없이 최신 뉴스 목록만 먼저 보여 드려요.", ""]
+    for i, it in enumerate(items[:7], 1):
+        lines.append(f"{i}. [{it.get('title', '')}]({it.get('url', '')})")
+        if it.get("snippet"):
+            lines.append(f"   {str(it['snippet'])[:160]}")
+    return "\n".join(lines)
 
 
 async def _free(user: users.User, history: list[dict], text: str, tools: list[dict],

@@ -60,3 +60,33 @@ def test_shopping_skips_naver_when_off(setting, monkeypatch):
     monkeypatch.setattr(shopping, "_skip", lambda name: False)
     items = asyncio.run(shopping.search("마우스"))
     assert called == [] and items[0]["title"] == "다나와 결과"
+
+
+def test_news_uses_tavily_news_first(setting, monkeypatch):
+    from app import tavily, websearch
+
+    setting(tavily_api_key="k")
+    seen = {}
+
+    async def fake_tavily(query, limit=10, domains=None, topic="general", source="web"):
+        seen["topic"] = topic
+        return [{"title": f"t{i}", "url": f"https://n/{i}", "snippet": ""} for i in range(4)]
+
+    monkeypatch.setattr(tavily, "search", fake_tavily)
+    items = asyncio.run(websearch.news("오늘 주요 뉴스", 5))
+    assert seen["topic"] == "news" and len(items) == 4
+
+
+def test_news_falls_back_without_tavily(setting, monkeypatch):
+    from app import websearch
+
+    setting(tavily_api_key="")
+    seen = {}
+
+    async def fake_search(query, limit=10, region="kr-kr"):
+        seen["q"] = query
+        return [{"title": "x", "url": "https://x", "snippet": ""}]
+
+    monkeypatch.setattr(websearch, "search", fake_search)
+    asyncio.run(websearch.news("경제", 5))
+    assert seen["q"] == "경제 뉴스"

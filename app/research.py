@@ -55,7 +55,7 @@ async def gather(
     elif use_naver:
         tasks["news"] = _safe(naver.search("news", query, 5), "네이버 뉴스 검색", errors)
     else:
-        tasks["news"] = _safe(websearch.search(f"{query} 뉴스", 5), "웹 뉴스 검색", errors)
+        tasks["news"] = _safe(websearch.news(query, 5), "웹 뉴스 검색", errors)
 
     keys = list(tasks)
     results = dict(zip(keys, await asyncio.gather(*tasks.values())))
