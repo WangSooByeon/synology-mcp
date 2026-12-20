@@ -70,7 +70,7 @@ def test_news_uses_tavily_news_first(setting, monkeypatch):
 
     async def fake_tavily(query, limit=10, domains=None, topic="general", source="web"):
         seen["topic"] = topic
-        return [{"title": f"t{i}", "url": f"https://n/{i}", "snippet": ""} for i in range(4)]
+        return [{"title": f"기사 {i}", "url": f"https://n/{i}", "snippet": ""} for i in range(4)]
 
     monkeypatch.setattr(tavily, "search", fake_tavily)
     items = asyncio.run(websearch.news("오늘 주요 뉴스", 5))
@@ -90,3 +90,32 @@ def test_news_falls_back_without_tavily(setting, monkeypatch):
     monkeypatch.setattr(websearch, "search", fake_search)
     asyncio.run(websearch.news("경제", 5))
     assert seen["q"] == "경제 뉴스"
+
+
+def test_tidy_news_filters_and_dedupes():
+    from app import agent
+
+    items = [
+        {"title": "# 오늘의 주요뉴스", "url": "https://imnews.imbc.com/a"},
+        {"title": "Hundreds Mourn at Funeral", "url": "https://www.youtube.com/watch?v=1"},
+        {"title": "영상 뉴스", "url": "https://youtu.be/x"},
+        {"title": "오늘의 주요뉴스", "url": "https://imnews.imbc.com/b"},
+        {"title": "트럼프, 거래주의로 회귀", "url": "https://www.hani.co.kr/arti/1"},
+    ]
+    out = agent._tidy_news(items)
+    assert [o["title"] for o in out] == ["오늘의 주요뉴스", "트럼프, 거래주의로 회귀"]
+    assert out[1]["site"] == "hani.co.kr"
+
+
+def test_news_drops_english_tavily_results(setting, monkeypatch):
+    from app import tavily, websearch
+
+    setting(tavily_api_key="k")
+
+    async def fake_tavily(query, limit=10, domains=None, topic="general", source="web"):
+        return [{"title": "English only", "url": "https://e/1", "snippet": ""}] * 3 + [
+            {"title": f"한국 기사 {i}", "url": f"https://k/{i}", "snippet": ""} for i in range(3)]
+
+    monkeypatch.setattr(tavily, "search", fake_tavily)
+    items = asyncio.run(websearch.news("뉴스", 5))
+    assert all("한국" in i["title"] for i in items) and len(items) == 3

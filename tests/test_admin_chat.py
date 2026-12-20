@@ -236,7 +236,7 @@ def test_agent_chat_free_first_gemini_before_claude(setting, data_dir, monkeypat
     async def fake_claude(*a, **kw):
         raise AssertionError("free_first 이면 Claude 를 쓰면 안 된다")
 
-    async def fake_free(user, history, text, tools, trace=None, system_text=None):
+    async def fake_free(user, history, text, tools, trace=None, system_text=None, budget=150):
         seen["system_text"] = system_text
         trace["model"] = "gemini-3-flash"
         trace.setdefault("tools_used", []).extend(["memory_search", "naver_search", "memory_search"])
