@@ -330,7 +330,8 @@ async def _openrouter_tool_models(c: httpx.AsyncClient) -> list[str]:
 
 async def _oai_loop(c: httpx.AsyncClient, url: str, headers: dict, model: str, user: users.User,
                     history: list[dict], text: str, tools: list[dict],
-                    trace: dict | None = None, system_text: str | None = None) -> str:
+                    trace: dict | None = None, system_text: str | None = None,
+                    max_tokens: int = 2048) -> str:
     if trace is not None:
         trace["model"] = model
     fns = [{"type": "function", "function": {"name": t["name"], "description": t["description"],
@@ -339,7 +340,7 @@ async def _oai_loop(c: httpx.AsyncClient, url: str, headers: dict, model: str, u
                          "content": (system_text or system_prompt(user)) + "\n\n" + _user_context(user, text)},
                         *history, {"role": "user", "content": text}]
     for step in range(MAX_STEPS + 1):
-        body: dict = {"model": model, "messages": msgs, "max_tokens": 2048}
+        body: dict = {"model": model, "messages": msgs, "max_tokens": max_tokens}
         if fns and step < MAX_STEPS:
             body["tools"] = fns
         r = await c.post(url, headers=headers, json=body)
@@ -359,7 +360,7 @@ async def _oai_loop(c: httpx.AsyncClient, url: str, headers: dict, model: str, u
                 args = json.loads(fn.get("arguments") or "{}")
             except ValueError:
                 args = {}
-            out, _ = await run_tool(user, fn.get("name", ""), args, trace=trace)
+            out = await _cached_tool(user, fn.get("name", ""), args, trace)
             msgs.append({"role": "tool", "tool_call_id": tc.get("id", ""), "name": fn.get("name", ""), "content": out})
     return ""
 
@@ -373,6 +374,45 @@ def _cooling(model: str) -> bool:
     return time.time() < _cooldown.get(model, 0)
 
 
+async def _cached_tool(user: users.User, name: str, args: dict, trace: dict | None) -> str:
+    """한 질문 안에서 같은 도구 호출은 한 번만 실행한다.
+
+    앞 모델이 시간 초과로 끊겨도 도구(예: 뉴스 검색)는 계속 돌아서, 다음 모델이
+    같은 검색을 부르면 처음부터 다시 하지 않고 그 결과를 바로 받는다.
+    """
+    tasks = trace.get("_tool_tasks") if trace is not None else None
+    if tasks is None:
+        return (await run_tool(user, name, args, trace=trace))[0]
+    key = json.dumps([name, args], sort_keys=True, ensure_ascii=False, default=str)
+    task = tasks.get(key)
+    if task is None:
+        task = asyncio.ensure_future(run_tool(user, name, args, trace=trace))
+        tasks[key] = task
+    out, _ = await asyncio.shield(task)
+    return out
+
+
+def _err_text(e: BaseException) -> str:
+    if isinstance(e, asyncio.TimeoutError):
+        return "시간 초과(답이 너무 오래 걸림)"
+    return str(e) or type(e).__name__
+
+
+def _chat_gemini_order(models: list[str]) -> list[str]:
+    """채팅용 Gemini 순서: 무료 한도가 넉넉한 안정 모델을 먼저, 막 나온 최신 모델은 그다음.
+
+    막 나온 모델(gemini-helium, 2026-12-18 출시)은 무료 한도가 작고 붐빌 때(503)가 많다.
+    """
+    newest = [m for m in models if m == "gemini-helium" or "preview" in m]
+    stable = [m for m in models if m not in newest]
+    return (stable[:1] + newest[:1] + stable[1:] + newest[1:])[:2]
+
+
+def _slim_tools(tools: list[dict]) -> list[dict]:
+    """무료 한도가 작은 곳(Groq 분당 8천 토큰)용: 도구 설명을 짧게."""
+    return [{**t, "description": (t.get("description") or "").split("\n", 1)[0][:160]} for t in tools]
+
+
 def _note_failure(model: str, err: Exception) -> None:
     if " 429" in str(err) or "quota" in str(err).lower():
         _cooldown[model] = time.time() + _COOLDOWN_SEC
@@ -380,77 +420,100 @@ def _note_failure(model: str, err: Exception) -> None:
 
 async def _free(user: users.User, history: list[dict], text: str, tools: list[dict],
                 trace: dict | None = None, system_text: str | None = None) -> tuple[str, str]:
-    errors = []
+    errors: list[str] = []
+    tried: set[str] = set()
     deadline = time.time() + 150  # 채팅 전체 제한(180초) 안에서 후보를 나눠 쓴다
-    async with httpx.AsyncClient(timeout=45) as c:
-        if settings.groq_api_key:
-            for model in [settings.groq_model or "openai/gpt-oss-120b"]:
-                if time.time() > deadline or _cooling(model):
+    if trace is None:
+        trace = {}
+    tasks: dict = trace.setdefault("_tool_tasks", {})
+
+    async def attempt(prov: str, c: httpx.AsyncClient, url: str, headers: dict, model: str,
+                      cap: float, **kw) -> str:
+        tried.add(prov)
+        hist, tl = kw.pop("hist", history), kw.pop("tl", tools)
+        for retry in range(2):
+            try:
+                return await asyncio.wait_for(
+                    _oai_loop(c, url, headers, model, user, hist, text, tl,
+                              trace=trace, system_text=system_text, **kw),
+                    timeout=max(10, min(cap, deadline - time.time())))
+            except Exception as e:  # noqa: BLE001
+                # 503(잠깐 붐빔)은 3초 쉬고 한 번만 다시. 한도 초과(429)는 다시 해도 안 되니 바로 넘어간다.
+                if retry == 0 and " 503" in str(e) and deadline - time.time() > 20:
+                    await asyncio.sleep(3)
                     continue
-                try:
-                    out = await asyncio.wait_for(
-                        _oai_loop(c, "https://api.groq.com/openai/v1/chat/completions", {"Authorization": f"Bearer {settings.groq_api_key}"},
-                                  model, user, history, text, tools, trace=trace, system_text=system_text),
-                        timeout=max(10, min(90, deadline - time.time())))
+                _note_failure(model, e)
+                errors.append(f"{prov} {model}: {_err_text(e)}"[:140])
+                return ""
+        return ""
+
+    try:
+        async with httpx.AsyncClient(timeout=45) as c:
+            if settings.groq_api_key:
+                model = settings.groq_model or "openai/gpt-oss-120b"
+                if _cooling(model):
+                    errors.append(f"Groq {model}: 한도 초과로 잠시 건너뜀")
+                elif time.time() < deadline:
+                    # Groq 무료는 분당 8천 토큰이라 도구 설명·대화 기록을 줄여서 보낸다
+                    out = await attempt("Groq", c, "https://api.groq.com/openai/v1/chat/completions",
+                                        {"Authorization": f"Bearer {settings.groq_api_key}"}, model, 60,
+                                        hist=history[-4:], tl=_slim_tools(tools), max_tokens=1024)
                     if out:
                         return out, "groq"
-                except Exception as e:  # noqa: BLE001
-                    _note_failure(model, e)
-                    errors.append(f"Groq {model}: {e}"[:120])
-        if settings.gemini_api_key:
-            from . import gemini
+            if settings.gemini_api_key:
+                from . import gemini
 
-            try:
-                models = await gemini.pick_models(c, "flash", 3)
-            except Exception as e:  # noqa: BLE001
-                models = ["gemini-2.5-flash"]
-                errors.append(f"Gemini 목록: {e}")
-            for model in models:
-                if time.time() > deadline:
-                    break
-                if _cooling(model):
-                    errors.append(f"Gemini {model}: 한도 초과로 잠시 건너뜀")
-                    continue
                 try:
-                    out = await asyncio.wait_for(
-                        _oai_loop(c, GEMINI_OAI, {"Authorization": f"Bearer {settings.gemini_api_key}"},
-                                  model, user, history, text, tools, trace=trace, system_text=system_text),
-                        timeout=max(10, min(90, deadline - time.time())))
+                    models = await gemini.pick_models(c, "flash", 3)
+                except Exception as e:  # noqa: BLE001
+                    models = ["gemini-2.5-flash"]
+                    errors.append(f"Gemini 목록: {_err_text(e)}"[:140])
+                for model in _chat_gemini_order(models):  # 두 개까지만: 남은 시간을 OpenRouter 에도 남긴다
+                    if time.time() > deadline:
+                        break
+                    if _cooling(model):
+                        errors.append(f"Gemini {model}: 한도 초과로 잠시 건너뜀")
+                        continue
+                    out = await attempt("Gemini", c, GEMINI_OAI,
+                                        {"Authorization": f"Bearer {settings.gemini_api_key}"}, model, 60)
                     if out:
                         return out, "gemini"
-                except Exception as e:  # noqa: BLE001
-                    _note_failure(model, e)
-                    errors.append(f"Gemini {model}: {e}"[:120])
-        if settings.openrouter_api_key:
-            from . import openrouter
+            if settings.openrouter_api_key:
+                from . import openrouter
 
-            try:
-                cands = (await _openrouter_tool_models(c))[:6]
-            except Exception as e:  # noqa: BLE001
-                cands, _ = [], errors.append(f"OpenRouter 목록: {e}")
-            if "openrouter/free" not in cands:
-                cands.append("openrouter/free")
-            for mid in cands:
-                if time.time() > deadline:
-                    break
                 try:
-                    out = await asyncio.wait_for(
-                        _oai_loop(c, f"{OPENROUTER}/chat/completions", openrouter._headers(), mid,
-                                  user, history, text, tools, trace=trace, system_text=system_text),
-                        timeout=max(10, min(90, deadline - time.time())))
+                    cands = (await _openrouter_tool_models(c))[:6]
+                except Exception as e:  # noqa: BLE001
+                    cands = []
+                    errors.append(f"OpenRouter 목록: {_err_text(e)}"[:140])
+                if "openrouter/free" not in cands:
+                    cands.append("openrouter/free")
+                for mid in cands:
+                    if time.time() > deadline:
+                        break
+                    out = await attempt("OpenRouter", c, f"{OPENROUTER}/chat/completions", openrouter._headers(),
+                                        mid, 60)
                     if out:
                         return out, "openrouter"
-                except Exception as e:  # noqa: BLE001
-                    errors.append(f"OpenRouter {mid}: {e}"[:120])
-    if not settings.openrouter_api_key:
-        errors.append("OpenRouter: 키가 없어 못 씀 (OPENROUTER_API_KEY)")
+    finally:
+        for t in tasks.values():
+            if not t.done():
+                t.cancel()
+        trace.pop("_tool_tasks", None)
+
     if not (settings.groq_api_key or settings.gemini_api_key or settings.openrouter_api_key):
         raise AgentError("답할 AI가 없어요. 주인이 GROQ_API_KEY, GEMINI_API_KEY, OPENROUTER_API_KEY 중 하나를 넣어야 해요.")
+    for prov, key in (("Groq", settings.groq_api_key), ("Gemini", settings.gemini_api_key),
+                      ("OpenRouter", settings.openrouter_api_key)):
+        if not key:
+            errors.append(f"{prov}: 키가 없어 못 씀")
+        elif prov not in tried and not any(e.startswith(prov) for e in errors):
+            errors.append(f"{prov}: 시간이 모자라 못 물어봄")
     log.warning("무료 AI 실패: %s", errors)
-    # 회사마다 하나씩 보여 줘야 어디가 막혔는지 알 수 있다 (OpenRouter 가 안 보이던 문제)
+    # 회사마다 하나씩 보여 줘야 어디가 막혔는지 알 수 있다
     seen: dict[str, str] = {}
     for e in errors:
-        seen.setdefault(e.split(" ", 1)[0], e[:90])
+        seen.setdefault(e.split(" ", 1)[0].rstrip(":"), e[:100])
     why = "; ".join(seen.values()) or "후보 없음"
     raise AgentError(f"무료 AI들이 지금 붐벼서 답을 못 했어요. 잠시 후 다시 보내 주세요. ({why})")
 
