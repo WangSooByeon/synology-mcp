@@ -34,7 +34,7 @@ class Settings:
     # 주인 로그인 (OAuth 로그인 화면용)
     owner_id: str = field(default_factory=lambda: os.environ.get("OWNER_ID", "admin").strip())
     owner_password: str = field(default_factory=lambda: os.environ.get("OWNER_PASSWORD", ""))
-    # 사용자에게 알려줄 외부 주소 (예: https://arari.synology.me:8443)
+    # 사용자에게 알려줄 외부 주소 (예: https://<내이름>.synology.me:8443)
     public_url: str = field(default_factory=lambda: os.environ.get("PUBLIC_URL", "").strip().rstrip("/"))
     host: str = field(default_factory=lambda: os.environ.get("MCP_HOST", "0.0.0.0"))
     port: int = field(default_factory=lambda: _int("MCP_PORT", 8000))
