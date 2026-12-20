@@ -375,7 +375,7 @@ async def _free(user: users.User, history: list[dict], text: str, tools: list[di
             try:
                 models = await gemini.pick_models(c, "flash", 3)
             except Exception as e:  # noqa: BLE001
-                models, _ = [], errors.append(f"Gemini 목록: {e}")
+                models = ["gemini-2.5-flash"]; errors.append(f"Gemini 목록: {e}")
             for model in models:
                 if time.time() > deadline:
                     break
