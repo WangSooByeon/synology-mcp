@@ -127,7 +127,7 @@ def _chat_models(models: list[dict]) -> list[str]:
 async def pick_models(client: httpx.AsyncClient, want: str = "flash", limit: int = 3) -> list[str]:
     """쓸 수 있는 모델 목록을 최신 세대 우선순위로 정렬해 앞쪽 limit 개를 돌려준다."""
     want = "pro" if str(want).lower() == "pro" else "flash"
-    r = await client.get(f"{API}/models", headers=_headers(), params={"pageSize": 1000})
+    r = await client.get(f"{API}/models", headers=_headers(), params={"pageSize": 100})
     r.raise_for_status()
     names = _chat_models(r.json().get("models", []))
     if not names:
