@@ -488,11 +488,15 @@ def _tidy_news(items: list[dict]) -> list[dict]:
 _NEWS_WORDS = ("뉴스", "소식", "속보", "헤드라인")
 
 
+def _wants_news(text: str) -> bool:
+    return any(w in text for w in _NEWS_WORDS)
+
+
 async def _news_fallback(user: users.User, text: str) -> str:
     """AI가 모두 붐빌 때 뉴스 질문이면 최신 뉴스 목록이라도 보여 준다 (AI 요약 없이).
 
     네이버 검색을 켜 두었으면 네이버 뉴스 최신순, 아니면 웹 검색으로 찾는다."""
-    if not any(w in text for w in _NEWS_WORDS) or not user.can("research"):
+    if not _wants_news(text) or not user.can("research"):
         return ""
     q = text
     for w in ("최신", "찾아줘", "알려줘", "보여줘", "검색해줘", "좀", "?", "요"):
@@ -530,6 +534,13 @@ async def _free(user: users.User, history: list[dict], text: str, tools: list[di
     if trace is None:
         trace = {}
     tasks: dict = trace.setdefault("_tool_tasks", {})
+    # 짧은 예산(웹 채팅)에서 뉴스 질문이면 대체 목록을 처음부터 같이 찾아 둔다.
+    # 그래야 AI가 모두 실패해도 예산이 끝나자마자 목록을 보여 줄 수 있다.
+    news_task = asyncio.ensure_future(_news_fallback(user, text)) if budget < 150 and _wants_news(text) else None
+    news_keep = False
+
+    def left_for(cap: float) -> float:
+        return max(1.0, min(cap, deadline - time.time()))
 
     async def attempt(prov: str, c: httpx.AsyncClient, url: str, headers: dict, model: str,
                       cap: float, **kw) -> str:
@@ -599,7 +610,7 @@ async def _free(user: users.User, history: list[dict], text: str, tools: list[di
                 from . import gemini
 
                 try:
-                    models = await gemini.pick_models(c, "flash", 3)
+                    models = await asyncio.wait_for(gemini.pick_models(c, "flash", 3), timeout=left_for(8))
                 except Exception as e:  # noqa: BLE001
                     models = ["gemini-2.5-flash"]
                     errors.append(f"Gemini 목록: {_err_text(e)}"[:140])
@@ -620,7 +631,7 @@ async def _free(user: users.User, history: list[dict], text: str, tools: list[di
                 from . import openrouter
 
                 try:
-                    cands = (await _openrouter_tool_models(c))[:6]
+                    cands = (await asyncio.wait_for(_openrouter_tool_models(c), timeout=left_for(8)))[:6]
                 except Exception as e:  # noqa: BLE001
                     cands = []
                     errors.append(f"OpenRouter 목록: {_err_text(e)}"[:140])
@@ -636,7 +647,10 @@ async def _free(user: users.User, history: list[dict], text: str, tools: list[di
                     if out:
                         won("OpenRouter", mid)
                         return out, "openrouter"
+            news_keep = True  # 여기까지 왔으면 모두 실패: 미리 찾던 뉴스 목록을 쓴다
     finally:
+        if news_task is not None and not news_keep:
+            news_task.cancel()
         for t in tasks.values():
             if not t.done():
                 t.cancel()
@@ -656,7 +670,13 @@ async def _free(user: users.User, history: list[dict], text: str, tools: list[di
     for e in errors:
         seen.setdefault(e.split(" ", 1)[0].rstrip(":"), e[:100])
     why = "; ".join(seen.values()) or "후보 없음"
-    fallback = await _news_fallback(user, text)
+    try:
+        if news_task is not None:
+            fallback = await asyncio.wait_for(news_task, timeout=max(2.0, deadline + 5 - time.time()))
+        else:
+            fallback = await _news_fallback(user, text)
+    except Exception:  # noqa: BLE001
+        fallback = ""
     if fallback:
         trace["model"] = "검색 결과만"
         return f"{fallback}\n\n(AI 상태: {why})", "search-only"

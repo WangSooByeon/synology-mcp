@@ -25,6 +25,7 @@ import html
 import json
 import logging
 import base64
+import functools
 import hashlib
 import secrets
 import time
@@ -40,29 +41,59 @@ from .ratelimit import LoginLimiter, client_ip
 log = logging.getLogger(__name__)
 
 COOKIE = "chat_session"
-SESSION_DAYS = 365  # 한 번 로그인하면 1년 유지 (서버 재시작에도 DB 세션으로 유지)
+SESSION_DAYS = 90  # 한 번 로그인하면 90일 유지 (서버 재시작에도 DB 세션으로 유지). 비밀번호가 바뀌면 바로 끝남
 MAX_MESSAGES_KEEP = 60          # 화면에 다시 불러올 최근 메시지 수
 LOGIN_FAIL_LIMIT = 10           # 10분 안에 이만큼 실패하면 잠시 막는다
 LOGIN_FAIL_WINDOW = 600.0
 
-_sessions: dict[str, tuple[str, float]] = {}   # 세션 토큰 해시 → (사용자 이름, 만료 시각), DB에도 저장
+# 세션 토큰 해시 → (사용자 이름, 만료 시각, 비밀번호 표식), DB에도 저장
+_sessions: dict[str, tuple[str, float, str]] = {}
 
 
 def _hash(tok: str) -> str:
     return hashlib.sha256(tok.encode()).hexdigest()
 
 
+@functools.lru_cache(maxsize=8)
+def _owner_stamp(pw: str, token: str) -> str:
+    # 주인 비밀번호는 .env 에 평문이라, 표식으로 남길 때도 느린 scrypt 를 거쳐 되돌려 풀기 어렵게 한다
+    d = hashlib.scrypt((pw + "\0" + token).encode(), salt=b"chat-session-stamp", n=2**14, r=8, p=1, dklen=16)
+    return d.hex()
+
+
+def _pw_stamp(u: users.User) -> str:
+    """비밀번호(또는 접속 토큰)가 바뀌면 달라지는 표식. 세션에 함께 저장해 두고, 다르면 로그인을 끝낸다."""
+    if u.name == users.OWNER:
+        return _owner_stamp(settings.owner_password or "",
+                            (settings.auth_token or "") + "\0" + (settings.admin_api_token or ""))
+    src = f"{u.password_hash or ''}|{u.token_hash or ''}"
+    return hashlib.sha256(src.encode()).hexdigest()[:32]
+
+
 def _db_sessions() -> None:
-    db.conn().execute(
-        "CREATE TABLE IF NOT EXISTS chat_sessions (token_hash TEXT PRIMARY KEY, user_name TEXT, expires REAL)")
+    c = db.conn()
+    c.execute("CREATE TABLE IF NOT EXISTS chat_sessions (token_hash TEXT PRIMARY KEY, user_name TEXT, expires REAL)")
+    cols = {r[1] for r in c.execute("PRAGMA table_info(chat_sessions)")}
+    if "pw_stamp" not in cols:  # 예전 세션(표식 없음)은 한 번 다시 로그인하게 된다
+        c.execute("ALTER TABLE chat_sessions ADD COLUMN pw_stamp TEXT")
+
+
+def _drop(h: str) -> None:
+    _sessions.pop(h, None)
+    try:
+        _db_sessions()
+        db.conn().execute("DELETE FROM chat_sessions WHERE token_hash=?", (h,))
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _load_sessions() -> None:
     try:
         _db_sessions()
-        for h, name, exp in db.conn().execute("SELECT token_hash, user_name, expires FROM chat_sessions"):
+        rows = db.conn().execute("SELECT token_hash, user_name, expires, pw_stamp FROM chat_sessions")
+        for h, name, exp, stamp in rows:
             if exp > time.time():
-                _sessions[h] = (name, exp)
+                _sessions[h] = (name, exp, stamp or "")
     except Exception as e:  # noqa: BLE001
         log.warning("채팅 세션 불러오기 실패: %s", e)
 
@@ -98,7 +129,7 @@ def _ip(request: Request) -> str:
 
 def _purge() -> None:
     now = time.time()
-    for tok, (_, exp) in list(_sessions.items()):
+    for tok, (_, exp, _stamp) in list(_sessions.items()):
         if exp < now:
             _sessions.pop(tok, None)
     try:
@@ -113,13 +144,13 @@ def _session_user(request: Request) -> users.User | None:
     if not tok:
         return None
     h = _hash(tok)
-    s = _sessions.get(h) or _sessions.get(tok)
+    s = _sessions.get(h)  # 쿠키는 원래 토큰만 받는다 (저장된 해시 값을 쿠키로 내밀어도 안 됨)
     if not s or s[1] < time.time():
-        _sessions.pop(h, None)
+        _drop(h)
         return None
     u = users.owner() if s[0] == users.OWNER else users.get(s[0])
-    if u is None or u.active is False:
-        _sessions.pop(h, None)
+    if u is None or u.active is False or not hmac.compare_digest(s[2] or "", _pw_stamp(u)):
+        _drop(h)  # 계정이 꺼졌거나 비밀번호가 바뀌었으면 로그인 끝
         return None
     return u
 
@@ -128,10 +159,13 @@ def _new_session(request: Request, u: users.User, response: Response) -> None:
     _purge()
     tok = secrets.token_urlsafe(32)
     exp = time.time() + SESSION_DAYS * 86400
-    _sessions[_hash(tok)] = (u.name, exp)
+    stamp = _pw_stamp(u)
+    _sessions[_hash(tok)] = (u.name, exp, stamp)
     try:
         _db_sessions()
-        db.conn().execute("INSERT OR REPLACE INTO chat_sessions VALUES (?,?,?)", (_hash(tok), u.name, exp))
+        db.conn().execute(
+            "INSERT OR REPLACE INTO chat_sessions (token_hash, user_name, expires, pw_stamp) VALUES (?,?,?,?)",
+            (_hash(tok), u.name, exp, stamp))
     except Exception as e:  # noqa: BLE001
         log.warning("채팅 세션 저장 실패: %s", e)
     response.set_cookie(
@@ -793,13 +827,7 @@ async def api_me(request: Request) -> Response:
 async def api_logout(request: Request) -> Response:
     tok = request.cookies.get(COOKIE, "")
     if tok:
-        _sessions.pop(_hash(tok), None)
-        _sessions.pop(tok, None)
-        try:
-            _db_sessions()
-            db.conn().execute("DELETE FROM chat_sessions WHERE token_hash=?", (_hash(tok),))
-        except Exception:  # noqa: BLE001
-            pass
+        _drop(_hash(tok))
     resp = _json({"ok": True})
     resp.delete_cookie(COOKIE, path="/")
     return resp

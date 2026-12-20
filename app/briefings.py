@@ -222,18 +222,22 @@ async def collect_market(parts: list[str]) -> str:
 
 
 async def collect_news(queries: list[str], per: int = 4) -> str:
-    from . import naver
+    """브리핑용 뉴스. 네이버 검색이 켜져 있고 키가 있으면 네이버 뉴스, 아니면 웹 뉴스 검색(Tavily 뉴스 → 웹)."""
+    from . import naver, websearch
 
-    if not settings.has_naver_api:
-        return ""
+    use_naver = settings.has_naver_api
 
     async def one(q: str) -> str:
         try:
-            items = await naver.search_api("news", q, display=per, sort="date")
+            if use_naver:
+                items = await naver.search_api("news", q, display=per, sort="date")
+            else:
+                items = await asyncio.wait_for(websearch.news(q, per), timeout=25)
         except Exception as e:  # noqa: BLE001
             return f"[{q}] 검색 실패: {e}"
-        return f"[{q}]\n" + "\n".join(f"- {i.get('date', '')[:16]} {i['title']}: {i['snippet'][:160]} ({i['url']})"
-                                      for i in items)
+        return f"[{q}]\n" + "\n".join(
+            f"- {str(i.get('date') or '')[:16]} {i.get('title', '')}: {str(i.get('snippet') or '')[:160]} ({i.get('url', '')})"
+            for i in items)
 
     res = await asyncio.gather(*(one(q) for q in queries))
     return "\n".join(res)
