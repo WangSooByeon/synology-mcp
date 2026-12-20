@@ -384,7 +384,7 @@ async def _free(user: users.User, history: list[dict], text: str, tools: list[di
                     out = await asyncio.wait_for(
                         _oai_loop(c, GEMINI_OAI, {"Authorization": f"Bearer {settings.gemini_api_key}"},
                                   model, user, history, text, tools, trace=trace, system_text=system_text),
-                        timeout=max(10, min(35, deadline - time.time())))
+                        timeout=max(10, min(90, deadline - time.time())))
                     if out:
                         return out, "gemini"
                 except Exception as e:  # noqa: BLE001
@@ -405,7 +405,7 @@ async def _free(user: users.User, history: list[dict], text: str, tools: list[di
                     out = await asyncio.wait_for(
                         _oai_loop(c, f"{OPENROUTER}/chat/completions", openrouter._headers(), mid,
                                   user, history, text, tools, trace=trace, system_text=system_text),
-                        timeout=max(10, min(35, deadline - time.time())))
+                        timeout=max(10, min(90, deadline - time.time())))
                     if out:
                         return out, "openrouter"
                 except Exception as e:  # noqa: BLE001
