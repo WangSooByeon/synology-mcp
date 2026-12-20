@@ -24,6 +24,7 @@ import hmac
 import html
 import json
 import logging
+import hashlib
 import secrets
 import time
 from typing import Any
@@ -38,12 +39,34 @@ from .ratelimit import LoginLimiter, client_ip
 log = logging.getLogger(__name__)
 
 COOKIE = "chat_session"
-SESSION_DAYS = 30
+SESSION_DAYS = 365  # 한 번 로그인하면 1년 유지 (서버 재시작에도 DB 세션으로 유지)
 MAX_MESSAGES_KEEP = 60          # 화면에 다시 불러올 최근 메시지 수
 LOGIN_FAIL_LIMIT = 10           # 10분 안에 이만큼 실패하면 잠시 막는다
 LOGIN_FAIL_WINDOW = 600.0
 
-_sessions: dict[str, tuple[str, float]] = {}   # 세션 토큰 → (사용자 이름, 만료 시각)
+_sessions: dict[str, tuple[str, float]] = {}   # 세션 토큰 해시 → (사용자 이름, 만료 시각), DB에도 저장
+
+
+def _hash(tok: str) -> str:
+    return hashlib.sha256(tok.encode()).hexdigest()
+
+
+def _db_sessions() -> None:
+    db.conn().execute(
+        "CREATE TABLE IF NOT EXISTS chat_sessions (token_hash TEXT PRIMARY KEY, user_name TEXT, expires REAL)")
+
+
+def _load_sessions() -> None:
+    try:
+        _db_sessions()
+        for h, name, exp in db.conn().execute("SELECT token_hash, user_name, expires FROM chat_sessions"):
+            if exp > time.time():
+                _sessions[h] = (name, exp)
+    except Exception as e:  # noqa: BLE001
+        log.warning("채팅 세션 불러오기 실패: %s", e)
+
+
+_load_sessions()
 _limiter = LoginLimiter(limit=LOGIN_FAIL_LIMIT, window=LOGIN_FAIL_WINDOW)
 _fails = _limiter  # 하위 호환 별칭 (clear() 로 초기화 가능)
 _busy: set[str] = set()                         # 지금 답을 만드는 중인 세션(web:<이름>)
@@ -77,19 +100,25 @@ def _purge() -> None:
     for tok, (_, exp) in list(_sessions.items()):
         if exp < now:
             _sessions.pop(tok, None)
+    try:
+        _db_sessions()
+        db.conn().execute("DELETE FROM chat_sessions WHERE expires < ?", (now,))
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _session_user(request: Request) -> users.User | None:
     tok = request.cookies.get(COOKIE, "")
     if not tok:
         return None
-    s = _sessions.get(tok)
+    h = _hash(tok)
+    s = _sessions.get(h) or _sessions.get(tok)
     if not s or s[1] < time.time():
-        _sessions.pop(tok, None)
+        _sessions.pop(h, None)
         return None
     u = users.owner() if s[0] == users.OWNER else users.get(s[0])
     if u is None or u.active is False:
-        _sessions.pop(tok, None)
+        _sessions.pop(h, None)
         return None
     return u
 
@@ -97,7 +126,13 @@ def _session_user(request: Request) -> users.User | None:
 def _new_session(request: Request, u: users.User, response: Response) -> None:
     _purge()
     tok = secrets.token_urlsafe(32)
-    _sessions[tok] = (u.name, time.time() + SESSION_DAYS * 86400)
+    exp = time.time() + SESSION_DAYS * 86400
+    _sessions[_hash(tok)] = (u.name, exp)
+    try:
+        _db_sessions()
+        db.conn().execute("INSERT OR REPLACE INTO chat_sessions VALUES (?,?,?)", (_hash(tok), u.name, exp))
+    except Exception as e:  # noqa: BLE001
+        log.warning("채팅 세션 저장 실패: %s", e)
     response.set_cookie(
         COOKIE, tok, max_age=SESSION_DAYS * 86400, httponly=True, samesite="lax",
         secure=settings.public_url.startswith("https"), path="/",
@@ -721,7 +756,13 @@ async def api_me(request: Request) -> Response:
 async def api_logout(request: Request) -> Response:
     tok = request.cookies.get(COOKIE, "")
     if tok:
+        _sessions.pop(_hash(tok), None)
         _sessions.pop(tok, None)
+        try:
+            _db_sessions()
+            db.conn().execute("DELETE FROM chat_sessions WHERE token_hash=?", (_hash(tok),))
+        except Exception:  # noqa: BLE001
+            pass
     resp = _json({"ok": True})
     resp.delete_cookie(COOKIE, path="/")
     return resp
