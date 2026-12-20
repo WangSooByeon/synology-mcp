@@ -509,9 +509,11 @@ APP_JS = r"""(function () {
   var deferredPrompt = null;
   var installBtn = $('install-btn');
   var banner = $('install-banner');
+  var standalone0 = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
   window.addEventListener('beforeinstallprompt', function (e) {
     e.preventDefault();
     deferredPrompt = e;
+    if (standalone0) return;
     if (installBtn) installBtn.hidden = false;
     if (banner) banner.hidden = false;
   });
