@@ -398,6 +398,16 @@ def _err_text(e: BaseException) -> str:
     return str(e) or type(e).__name__
 
 
+def _chat_gemini_order(models: list[str]) -> list[str]:
+    """채팅용 Gemini 순서: 무료 한도가 넉넉한 안정 모델을 먼저, 막 나온 최신 모델은 그다음.
+
+    막 나온 모델(gemini-helium, 2026-12-18 출시)은 무료 한도가 작고 붐빌 때(503)가 많다.
+    """
+    newest = [m for m in models if m == "gemini-helium" or "preview" in m]
+    stable = [m for m in models if m not in newest]
+    return (stable[:1] + newest[:1] + stable[1:] + newest[1:])[:2]
+
+
 def _slim_tools(tools: list[dict]) -> list[dict]:
     """무료 한도가 작은 곳(Groq 분당 8천 토큰)용: 도구 설명을 짧게."""
     return [{**t, "description": (t.get("description") or "").split("\n", 1)[0][:160]} for t in tools]
@@ -420,15 +430,22 @@ async def _free(user: users.User, history: list[dict], text: str, tools: list[di
     async def attempt(prov: str, c: httpx.AsyncClient, url: str, headers: dict, model: str,
                       cap: float, **kw) -> str:
         tried.add(prov)
-        try:
-            return await asyncio.wait_for(
-                _oai_loop(c, url, headers, model, user, kw.pop("hist", history), text, kw.pop("tl", tools),
-                          trace=trace, system_text=system_text, **kw),
-                timeout=max(10, min(cap, deadline - time.time())))
-        except Exception as e:  # noqa: BLE001
-            _note_failure(model, e)
-            errors.append(f"{prov} {model}: {_err_text(e)}"[:140])
-            return ""
+        hist, tl = kw.pop("hist", history), kw.pop("tl", tools)
+        for retry in range(2):
+            try:
+                return await asyncio.wait_for(
+                    _oai_loop(c, url, headers, model, user, hist, text, tl,
+                              trace=trace, system_text=system_text, **kw),
+                    timeout=max(10, min(cap, deadline - time.time())))
+            except Exception as e:  # noqa: BLE001
+                # 503(잠깐 붐빔)은 3초 쉬고 한 번만 다시. 한도 초과(429)는 다시 해도 안 되니 바로 넘어간다.
+                if retry == 0 and " 503" in str(e) and deadline - time.time() > 20:
+                    await asyncio.sleep(3)
+                    continue
+                _note_failure(model, e)
+                errors.append(f"{prov} {model}: {_err_text(e)}"[:140])
+                return ""
+        return ""
 
     try:
         async with httpx.AsyncClient(timeout=45) as c:
@@ -451,7 +468,7 @@ async def _free(user: users.User, history: list[dict], text: str, tools: list[di
                 except Exception as e:  # noqa: BLE001
                     models = ["gemini-2.5-flash"]
                     errors.append(f"Gemini 목록: {_err_text(e)}"[:140])
-                for model in models[:2]:  # 두 개까지만: 남은 시간을 OpenRouter 에도 남긴다
+                for model in _chat_gemini_order(models):  # 두 개까지만: 남은 시간을 OpenRouter 에도 남긴다
                     if time.time() > deadline:
                         break
                     if _cooling(model):
