@@ -103,3 +103,20 @@ def test_flight_alert_only_under_limit(monkeypatch, data_dir):
         monkeypatch.setattr(briefings, "write", write)
         assert asyncio.run(briefings.run("항공권")).startswith(expect)
     assert len(sent) == 1 and "46,000원" in sent[0]
+
+
+def test_collect_news_uses_web_news_when_naver_off(setting, monkeypatch):
+    import asyncio
+
+    from app import briefings, websearch
+
+    setting(naver_search_enabled=False)
+    seen = []
+
+    async def fake_news(q, n=7):
+        seen.append(q)
+        return [{"title": "한국 기사", "url": "https://k/1", "snippet": "요약", "date": None}]
+
+    monkeypatch.setattr(websearch, "news", fake_news)
+    out = asyncio.run(briefings.collect_news(["경제"], per=3))
+    assert seen == ["경제"] and "한국 기사" in out and "https://k/1" in out

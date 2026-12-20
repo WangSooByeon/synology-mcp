@@ -307,3 +307,34 @@ def test_chat_agent_error_is_reported_and_not_logged(data_dir, setting, monkeypa
     assert j["ok"] is False and j["error"] == "agent_error" and "붐벼요" in j["message"]
     assert admin.chat_history("web:owner") == []
     assert c.get("/api/chat/history").json()["count"] == 0
+
+
+# ---- 세션 보안 (비밀번호 변경 시 로그인 끝, 저장된 해시는 쿠키로 못 씀) ----------------------
+
+def test_chat_session_ends_when_owner_password_changes(data_dir, setting):
+    _setup(setting, data_dir)
+    c = _client()
+    assert c.post("/api/chat/login", json=OWNER_LOGIN).status_code == 200
+    assert c.get("/api/chat/me").status_code == 200
+    setting(owner_password="new-pw-5678")
+    assert c.get("/api/chat/me").status_code == 401
+
+
+def test_chat_session_ends_when_family_password_changes(data_dir, setting):
+    _setup(setting, data_dir)
+    users.add("엄마", ["research"], password="haha1234")
+    c = _client()
+    assert c.post("/api/chat/login", json=MOM_LOGIN).status_code == 200
+    assert c.get("/api/chat/me").status_code == 200
+    users.update("엄마", new_password="newpass1234")
+    assert c.get("/api/chat/me").status_code == 401
+
+
+def test_stored_session_hash_is_not_a_valid_cookie(data_dir, setting):
+    _setup(setting, data_dir)
+    c = _client()
+    assert c.post("/api/chat/login", json=OWNER_LOGIN).status_code == 200
+    stored = next(iter(chat_web._sessions))
+    c2 = _client()
+    c2.cookies.set(chat_web.COOKIE, stored)
+    assert c2.get("/api/chat/me").status_code == 401

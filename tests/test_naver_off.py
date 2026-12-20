@@ -119,3 +119,30 @@ def test_news_drops_english_tavily_results(setting, monkeypatch):
     monkeypatch.setattr(tavily, "search", fake_tavily)
     items = asyncio.run(websearch.news("뉴스", 5))
     assert all("한국" in i["title"] for i in items) and len(items) == 3
+
+
+def test_free_budget_covers_model_list_and_uses_prefetched_news(setting, monkeypatch):
+    import time
+
+    from app import agent, gemini, users
+
+    setting(groq_api_key="", openrouter_api_key="", gemini_api_key="k")
+    agent._last_win.clear()
+
+    async def slow_pick(*a, **k):
+        await asyncio.sleep(30)
+
+    async def fake_news(user, text):
+        return "뉴스 목록"
+
+    monkeypatch.setattr(gemini, "pick_models", slow_pick)
+    monkeypatch.setattr(agent, "_news_fallback", fake_news)
+
+    async def boom(*a, **k):
+        raise agent.AgentError("x: 503 busy")
+
+    monkeypatch.setattr(agent, "_oai_loop", boom)
+    t0 = time.time()
+    out, engine = asyncio.run(agent._free(users.owner(), [], "최신 뉴스 찾아줘", [], budget=4))
+    assert engine == "search-only" and out.startswith("뉴스 목록") and "AI 상태" in out
+    assert time.time() - t0 < 12
