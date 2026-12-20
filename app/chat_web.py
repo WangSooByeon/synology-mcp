@@ -515,7 +515,7 @@ APP_JS = r"""(function () {
     deferredPrompt = e;
     if (standalone0) return;
     if (installBtn) installBtn.hidden = false;
-    if (banner) banner.hidden = false;
+    if (banner) banner.hidden = true;
   });
   function promptInstall() {
     if (!deferredPrompt) return;
@@ -532,7 +532,7 @@ APP_JS = r"""(function () {
   if (standalone && banner) banner.hidden = true;
   // iOS Safari 는 beforeinstallprompt 가 없으니 안내 배너만 띄운다
   var isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
-  if (isIOS && !standalone && banner) banner.hidden = false;
+  
 
   if ('serviceWorker' in navigator) {
     window.addEventListener('load', function () {
