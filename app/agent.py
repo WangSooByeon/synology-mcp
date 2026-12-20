@@ -10,9 +10,11 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import json
+import re
 import logging
 import time
 from dataclasses import dataclass, field
+from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -460,6 +462,29 @@ def _note_failure(model: str, err: Exception) -> None:
         _cooldown[model] = time.time() + _COOLDOWN_SEC
 
 
+_HANGUL = re.compile(r"[가-힣]")
+_SKIP_NEWS_HOSTS = ("youtube.com", "youtu.be", "tiktok.com", "instagram.com", "facebook.com")
+
+
+def _tidy_news(items: list[dict]) -> list[dict]:
+    """뉴스 목록 정리: 한국어 기사만, 동영상·SNS 빼고, 같은 주소·제목 한 번만, 제목의 마크다운 기호 제거."""
+    out: list[dict] = []
+    seen: set[str] = set()
+    for it in items:
+        url = str(it.get("url") or "")
+        host = urlparse(url).netloc.lower().removeprefix("www.").removeprefix("m.")
+        title = re.sub(r"[#*_`\[\]]+", " ", str(it.get("title") or "")).strip()
+        title = re.sub(r"\s+", " ", title)[:90]
+        if not url or not title or not _HANGUL.search(title) or any(host.endswith(h) for h in _SKIP_NEWS_HOSTS):
+            continue
+        key = re.sub(r"\W", "", title)[:30]
+        if url in seen or key in seen:
+            continue
+        seen.update((url, key))
+        out.append({"title": title, "url": url, "site": host})
+    return out
+
+
 _NEWS_WORDS = ("뉴스", "소식", "속보", "헤드라인")
 
 
@@ -490,18 +515,18 @@ async def _news_fallback(user: users.User, text: str) -> str:
     if not items:
         return ""
     lines = ["무료 AI들이 지금 모두 붐벼서, AI 요약 없이 최신 뉴스 목록만 먼저 보여 드려요.", ""]
-    for i, it in enumerate(items[:7], 1):
-        lines.append(f"{i}. [{it.get('title', '')}]({it.get('url', '')})")
-        if it.get("snippet"):
-            lines.append(f"   {str(it['snippet'])[:160]}")
-    return "\n".join(lines)
+    for i, it in enumerate(_tidy_news(items)[:7], 1):
+        lines.append(f"{i}. [{it['title']}]({it['url']}) · {it['site']}")
+    return "\n".join(lines) if len(lines) > 2 else ""
 
 
 async def _free(user: users.User, history: list[dict], text: str, tools: list[dict],
-                trace: dict | None = None, system_text: str | None = None) -> tuple[str, str]:
+                trace: dict | None = None, system_text: str | None = None,
+                budget: float = 150) -> tuple[str, str]:
+    """무료 AI 차례로 시도. budget 초 안에 답이 없으면 포기(웹 채팅은 45초, 그 뒤 뉴스 대체 목록)."""
     errors: list[str] = []
     tried: set[str] = set()
-    deadline = time.time() + 150  # 채팅 전체 제한(180초) 안에서 후보를 나눠 쓴다
+    deadline = time.time() + budget
     if trace is None:
         trace = {}
     tasks: dict = trace.setdefault("_tool_tasks", {})
@@ -512,18 +537,22 @@ async def _free(user: users.User, history: list[dict], text: str, tools: list[di
         hist, tl = kw.pop("hist", history), kw.pop("tl", tools)
         sys_text = (system_text or system_prompt(user)) + kw.pop("hint", "")
         for retry in range(2):
+            left = deadline - time.time()
+            if left < 5:
+                errors.append(f"{prov} {model}: 시간이 모자라 그만둠")
+                return ""
             try:
                 return await asyncio.wait_for(
                     _oai_loop(c, url, headers, model, user, hist, text, tl,
                               trace=trace, system_text=sys_text, **kw),
-                    timeout=max(10, min(cap, deadline - time.time())))
+                    timeout=min(cap, left))
             except Exception as e:  # noqa: BLE001
                 # 503(잠깐 붐빔)은 3초 쉬고 한 번만 다시. 한도 초과(429)는 다시 해도 안 되니 바로 넘어간다.
-                if retry == 0 and " 503" in str(e) and deadline - time.time() > 20:
+                if retry == 0 and " 503" in str(e) and deadline - time.time() > 15:
                     await asyncio.sleep(3)
                     continue
                 # Groq: 모델이 도구 호출 형식을 틀리면 400. Groq 안내대로 온도를 낮춰 한 번 더.
-                if retry == 0 and " 400" in str(e) and "tool call" in str(e).lower() and deadline - time.time() > 20:
+                if retry == 0 and " 400" in str(e) and "tool call" in str(e).lower() and deadline - time.time() > 15:
                     kw["temperature"] = 0.2
                     continue
                 _note_failure(model, e)
@@ -542,7 +571,7 @@ async def _free(user: users.User, history: list[dict], text: str, tools: list[di
             if fp == "Gemini" and settings.gemini_api_key and not _cooling(fm):
                 skip.add(fm)
                 out = await attempt("Gemini", c, GEMINI_OAI,
-                                    {"Authorization": f"Bearer {settings.gemini_api_key}"}, fm, 60)
+                                    {"Authorization": f"Bearer {settings.gemini_api_key}"}, fm, 30)
                 if out:
                     won("Gemini", fm)
                     return out, "gemini"
@@ -550,7 +579,7 @@ async def _free(user: users.User, history: list[dict], text: str, tools: list[di
                 from . import openrouter
 
                 skip.add(fm)
-                out = await attempt("OpenRouter", c, f"{OPENROUTER}/chat/completions", openrouter._headers(), fm, 60)
+                out = await attempt("OpenRouter", c, f"{OPENROUTER}/chat/completions", openrouter._headers(), fm, 30)
                 if out:
                     won("OpenRouter", fm)
                     return out, "openrouter"
@@ -561,7 +590,7 @@ async def _free(user: users.User, history: list[dict], text: str, tools: list[di
                 elif time.time() < deadline:
                     # Groq 무료는 분당 8천 토큰이라 도구 설명·대화 기록을 줄여서 보낸다
                     out = await attempt("Groq", c, "https://api.groq.com/openai/v1/chat/completions",
-                                        {"Authorization": f"Bearer {settings.groq_api_key}"}, model, 60,
+                                        {"Authorization": f"Bearer {settings.groq_api_key}"}, model, 20,
                                         hist=history[-4:], tl=_slim_tools(tools), max_tokens=1024, hint=GROQ_HINT)
                     if out:
                         won("Groq", model)
@@ -583,7 +612,7 @@ async def _free(user: users.User, history: list[dict], text: str, tools: list[di
                         errors.append(f"Gemini {model}: 한도 초과로 잠시 건너뜀")
                         continue
                     out = await attempt("Gemini", c, GEMINI_OAI,
-                                        {"Authorization": f"Bearer {settings.gemini_api_key}"}, model, 60)
+                                        {"Authorization": f"Bearer {settings.gemini_api_key}"}, model, 30)
                     if out:
                         won("Gemini", model)
                         return out, "gemini"
@@ -603,7 +632,7 @@ async def _free(user: users.User, history: list[dict], text: str, tools: list[di
                     if mid in skip:
                         continue
                     out = await attempt("OpenRouter", c, f"{OPENROUTER}/chat/completions", openrouter._headers(),
-                                        mid, 60)
+                                        mid, 30)
                     if out:
                         won("OpenRouter", mid)
                         return out, "openrouter"
@@ -622,14 +651,15 @@ async def _free(user: users.User, history: list[dict], text: str, tools: list[di
         elif prov not in tried and not any(e.startswith(prov) for e in errors):
             errors.append(f"{prov}: 시간이 모자라 못 물어봄")
     log.warning("무료 AI 실패: %s", errors)
-    fallback = await _news_fallback(user, text)
-    if fallback:
-        return fallback, "search-only"
     # 회사마다 하나씩 보여 줘야 어디가 막혔는지 알 수 있다
     seen: dict[str, str] = {}
     for e in errors:
         seen.setdefault(e.split(" ", 1)[0].rstrip(":"), e[:100])
     why = "; ".join(seen.values()) or "후보 없음"
+    fallback = await _news_fallback(user, text)
+    if fallback:
+        trace["model"] = "검색 결과만"
+        return f"{fallback}\n\n(AI 상태: {why})", "search-only"
     raise AgentError(f"무료 AI들이 지금 붐벼서 답을 못 했어요. 잠시 후 다시 보내 주세요. ({why})")
 
 
@@ -645,7 +675,9 @@ async def answer(user: users.User, history: list[dict], text: str, *, trace: dic
     ok, note = (False, "") if free_first else claude_allowed(user)
     if ok:
         return await _claude(user, history, text, tools, trace=trace, system_text=prompt), "claude"
-    out, engine = await _free(user, history, text, tools, trace=trace, system_text=prompt)
+    # 웹 채팅은 사람이 화면을 보며 기다리니 45초 안에 끝낸다(안 되면 뉴스 목록 등 대체 답)
+    out, engine = await _free(user, history, text, tools, trace=trace, system_text=prompt,
+                              budget=45 if surface == "web" else 150)
     add_usage(user.name, engine)
     return (f"{note}\n{out}" if note else out), engine
 

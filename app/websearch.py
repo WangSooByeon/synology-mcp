@@ -98,7 +98,9 @@ async def news(query: str, limit: int = 7) -> list[dict]:
 
     if tavily.configured():
         try:
-            res = await tavily.search(query, limit, topic="news", source="news")
+            res = await tavily.search(query, limit + 5, topic="news", source="news")
+            # Tavily 뉴스는 나라를 고를 수 없어 영어 기사가 섞인다. 한국어 제목만 쓴다.
+            res = [r for r in res if any("가" <= ch <= "힣" for ch in str(r.get("title") or ""))][:limit]
             if len(res) >= 3:
                 return res
         except Exception as e:  # noqa: BLE001
