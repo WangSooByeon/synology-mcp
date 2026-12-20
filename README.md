@@ -78,7 +78,7 @@ Claude나 Gemini가 **네이버 블로그·쇼핑·웹을 직접 검색하고 �
 1. **File Station**에서 `docker/naver-mcp` 폴더를 만듭니다.
 2. 이 저장소의 `.env.example` 내용을 복사해 그 폴더에 `.env` 파일로 저장하고 값을 채웁니다.
    ```
-   PUBLIC_URL=https://arari.synology.me:8443   ← 3번에서 만들 주소
+   PUBLIC_URL=https://<내이름>.synology.me:8443   ← 3번에서 만들 주소
    OWNER_ID=admin
    OWNER_PASSWORD=1-1에서 정한 비밀번호
    NAVER_CLIENT_ID=...
@@ -99,20 +99,20 @@ Claude나 Gemini가 **네이버 블로그·쇼핑·웹을 직접 검색하고 �
 
 폰 앱의 Claude/Gemini는 인터넷을 통해 NAS에 접속하므로 **HTTPS 주소**가 필요합니다. DSM 기본 기능만으로 무료로 됩니다.
 
-1. **제어판 → 외부 액세스 → DDNS → 추가**: 서비스 제공업체 `Synology`, 호스트 이름 예: `arari.synology.me`
+1. **제어판 → 외부 액세스 → DDNS → 추가**: 서비스 제공업체 `Synology`, 호스트 이름 예: `<내이름>.synology.me`
    ("Let's Encrypt 인증서 받기" 체크하면 인증서도 자동 발급)
 2. **제어판 → 로그인 포털 → 고급 → 역방향 프록시 → 생성**
-   - 소스: 프로토콜 `HTTPS`, 호스트 이름 `arari.synology.me`, 포트 `8443`
+   - 소스: 프로토콜 `HTTPS`, 호스트 이름 `<내이름>.synology.me`, 포트 `8443`
    - 대상: 프로토콜 `HTTP`, 호스트 이름 `localhost`, 포트 `8765`
    - **고급 설정 → 시간 초과**: 연결/전송/응답 시간 초과를 모두 `300`초로 (리서치는 30초~1분 걸릴 수 있어요)
 3. **공유기 포트포워딩**: 외부 `8443` → NAS IP의 `8443`
-4. 확인: 폰 LTE에서 `https://arari.synology.me:8443/health` 가 열리면 성공.
+4. 확인: 폰 LTE에서 `https://<내이름>.synology.me:8443/health` 가 열리면 성공.
 
 최종 MCP 주소는:
 ```
-https://arari.synology.me:8443/mcp
+https://<내이름>.synology.me:8443/mcp
 ```
-`.env`의 `PUBLIC_URL`이 이 주소의 앞부분(`https://arari.synology.me:8443`)과 같아야 로그인이 됩니다.
+`.env`의 `PUBLIC_URL`이 이 주소의 앞부분(`https://<내이름>.synology.me:8443`)과 같아야 로그인이 됩니다.
 
 > 공유기 포트포워딩을 못 하는 환경이면 `docker-compose.yml` 아래쪽의 Cloudflare Tunnel 부분을 쓰세요 (Cloudflare 계정과 도메인 필요).
 
@@ -122,7 +122,7 @@ https://arari.synology.me:8443/mcp
 
 ### Claude (웹·데스크톱·폰 앱 모두)
 1. PC 브라우저(또는 폰 브라우저)에서 claude.ai → **설정 → 커넥터 → 커스텀 커넥터 추가**
-2. 이름 `네이버 리서치`, URL `https://arari.synology.me:8443/mcp` → 추가 → **연결**
+2. 이름 `네이버 리서치`, URL `https://<내이름>.synology.me:8443/mcp` → 추가 → **연결**
 3. 초록색 로그인 화면이 뜨면 아이디/비밀번호 입력 → 끝
 4. 같은 Claude 계정이면 **폰의 Claude 앱에서도 자동으로** 쓸 수 있어요.
 
@@ -131,7 +131,7 @@ https://arari.synology.me:8443/mcp
   ⚠️ 2026년 12월 기준 이 기능은 **미국 거주 개인 계정만** 열려 있어 한국 계정에서는 메뉴가 안 보일 수 있습니다.
 - **Gemini CLI (PC)**: `~/.gemini/settings.json` 에 넣으면 처음 쓸 때 브라우저로 로그인 화면이 떠요.
   ```json
-  { "mcpServers": { "naver": { "httpUrl": "https://arari.synology.me:8443/mcp" } } }
+  { "mcpServers": { "naver": { "httpUrl": "https://<내이름>.synology.me:8443/mcp" } } }
   ```
 
 ### 가족·친구 초대 링크 (추천)
@@ -170,8 +170,8 @@ Claude에게 **"엄마 초대 링크 만들어줘"** → 나온 링크(`https://
 가격이 내려가면 폰으로 알림을 받으려면 둘 중 하나를 설정하세요.
 
 **ntfy (제일 쉬움)**
-1. 폰에 **ntfy** 앱 설치 → `+` → 주제 이름에 남이 못 맞힐 이름 입력 (예: `arari-price-8f3k2`)
-2. `.env`에 `NTFY_URL=https://ntfy.sh/arari-price-8f3k2`
+1. 폰에 **ntfy** 앱 설치 → `+` → 주제 이름에 남이 못 맞힐 이름 입력 (예: `price-7q2x9k`)
+2. `.env`에 `NTFY_URL=https://ntfy.sh/price-7q2x9k`
 
 **텔레그램**
 1. 텔레그램에서 `@BotFather` → `/newbot` → 봇 토큰 받기 → `TELEGRAM_BOT_TOKEN`
@@ -212,14 +212,14 @@ Claude에게 **"엄마 초대 링크 만들어줘"** → 나온 링크(`https://
 4. `.env`에 `TRACCAR_URL=http://traccar:8082`, `TRACCAR_USER=그 이메일`, `TRACCAR_PASSWORD=그 비밀번호`
 
 **② 밖에서 휴대폰이 위치를 보낼 수 있게 (HTTPS)**
-1. DSM 역방향 프록시를 하나 더 만들기: 소스 `HTTPS` `arari.synology.me` 포트 `5443` → 대상 `HTTP` `localhost` `5055`
+1. DSM 역방향 프록시를 하나 더 만들기: 소스 `HTTPS` `<내이름>.synology.me` 포트 `5443` → 대상 `HTTP` `localhost` `5055`
 2. 공유기 포트포워딩 `5443` 추가
 3. Traccar 웹(8082)은 **밖에 열지 마세요.** 집에서만 쓰거나, 열려면 강한 비밀번호와 HTTPS로만.
 
 **③ 휴대폰에 Traccar Client 설치**
 1. 앱스토어/플레이스토어에서 **Traccar Client** 설치
 2. 앱의 **기기 식별자(Device identifier)** 숫자를 확인 → Traccar 웹 → 기기 추가에 같은 숫자와 이름(예: `내폰`) 입력
-3. 앱 설정: 서버 주소 `https://arari.synology.me:5443`, 위치 정확도 **높음**, 간격 60초 정도 → 서비스 켜기
+3. 앱 설정: 서버 주소 `https://<내이름>.synology.me:5443`, 위치 정확도 **높음**, 간격 60초 정도 → 서비스 켜기
 4. 아이폰은 위치 권한 **항상 허용**, 안드로이드는 **배터리 최적화 제외**를 해 두세요.
 5. 여행 전에 집 근처에서 하루 시험해 보세요.
 
@@ -495,7 +495,7 @@ MCP_AUTH_TOKEN=dev python -m app.server   # http://localhost:8000/mcp/dev (로�
 - **인증 없이 HTTP로 열리지 않아요.** `OWNER_PASSWORD`+`PUBLIC_URL` 또는 `MCP_AUTH_TOKEN` 중 하나가 없으면 서버가 기동을 거부합니다. 로컬 테스트용으로만 `ALLOW_NO_AUTH=1` 을 쓰세요 (외부 공개 금지).
 - **비밀 주소 방식(`/mcp/<토큰>`)은 폐지 예정이에요.** 토큰이 URL에 남아 프록시·브라우저 기록·로그에 노출됩니다. OAuth 로그인(아이디/비밀번호)이나 `Authorization: Bearer` 헤더 방식으로 옮겨 주세요.
 - **관리 API CORS 기본값이 비어 있어요.** 미니앱 등 다른 Origin에서 불러야 하면 `ADMIN_CORS_ORIGINS` 에 허용할 Origin을 명시하세요 (`*` 는 권장하지 않아요).
-- **역방향 프록시 뒤에서는 `TRUSTED_PROXIES`** 에 프록시 IP/CIDR를 넣어야 로그인 실패 제한이 실제 클라이언트 IP 기준으로 동작합니다. 안 넣으면 `X-Forwarded-For` 를 믿지 않아요.
+- **역방향 프록시 뒤에서는 `TRUSTED_PROXIES`** 에 프록시 IP/CIDR를 넣어야 로그인 실패 제한이 실제 클라이언트 IP 기준으로 동작합니다. 안 넣으면 `X-Forwarded-For` 를 믿지 않아요. 시놀로지 DSM 역방향 프록시(대상 `localhost:8765`)라면 `.env` 에 `TRUSTED_PROXIES=127.0.0.1,172.16.0.0/12` 를 넣고 Container Manager에서 프로젝트를 다시 시작하세요 (도커 내부 대역만 믿어요. 집 공유기 대역 `192.168.x.x` 는 넣지 마세요).
 - **컨테이너는 비root(uid 1000)로 실행돼요.** 공유 폴더 쓰기가 안 되면 폴더 권한을 주거나 compose에 `user: "0:0"` 을 임시로 넣으세요. 포트 바인딩은 `MCP_BIND=127.0.0.1` 로 프록시 경유만 허용하는 게 안전해요.
 - **이미지 태그 고정:** `latest`+자동 pull 대신 `:sha-<커밋>` 같은 고정 태그를 쓰면 검증 안 된 업데이트가 바로 반영되지 않아요.
 - **DSM 인증서 지문 고정:** `DSM_CERT_FINGERPRINT`(sha256) 를 넣으면 DSM 인증서가 바뀔 때 접속을 거부합니다. DSM 전용 읽기 계정 사용을 권장해요.
