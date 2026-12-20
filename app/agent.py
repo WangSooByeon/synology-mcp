@@ -389,6 +389,19 @@ async def _free(user: users.User, history: list[dict], text: str, tools: list[di
                         return out, "gemini"
                 except Exception as e:  # noqa: BLE001
                     errors.append(f"Gemini {model}: {e}"[:120])
+        if settings.groq_api_key:
+            for model in ["llama-3.3-70b-versatile"]:
+                if time.time() > deadline:
+                    break
+                try:
+                    out = await asyncio.wait_for(
+                        _oai_loop(c, "https://api.groq.com/openai/v1/chat/completions", {"Authorization": f"Bearer {settings.groq_api_key}"},
+                                  model, user, history, text, tools, trace=trace, system_text=system_text),
+                        timeout=max(10, min(90, deadline - time.time())))
+                    if out:
+                        return out, "groq"
+                except Exception as e:
+                    errors.append(f"Groq {model}: {e}"[:120])
         if settings.openrouter_api_key:
             from . import openrouter
 
