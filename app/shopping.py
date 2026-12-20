@@ -155,8 +155,10 @@ def _mark_blocked(name: str) -> None:
 async def search(query: str, limit: int = 20) -> list[dict]:
     """네이버 쇼핑 → 다나와 → Tavily로 다나와. 막힌 곳은 6시간 동안 건너뜀. 다 안 되면 이유를 모아서 알려줌."""
     errors = []
-    for name, fn in (("네이버 쇼핑", lambda: naver.search("shop", query, limit, "sim")),
-                     ("다나와", lambda: danawa_search(query, limit))):
+    sources = [("다나와", lambda: danawa_search(query, limit))]
+    if settings.naver_search_enabled:
+        sources.insert(0, ("네이버 쇼핑", lambda: naver.search("shop", query, limit, "sim")))
+    for name, fn in sources:
         if _skip(name):
             errors.append(f"{name}: 자동 접속 차단 (잠시 건너뜀)")
             continue

@@ -241,7 +241,13 @@ async def search_browser(kind: Kind, query: str, display: int = 10) -> list[dict
     return parse_search_html(kind, html, final, display)
 
 
+class NaverSearchOff(RuntimeError):
+    """NAVER_SEARCH 가 꺼져 있어서 네이버 검색을 하지 않는다."""
+
+
 async def search(kind: Kind, query: str, display: int = 10, sort: str = "sim") -> list[dict]:
+    if not settings.naver_search_enabled:
+        raise NaverSearchOff("네이버 검색은 꺼 두었어요 (NAVER_SEARCH). web_search 를 쓰세요.")
     if settings.has_naver_api:
         try:
             return await search_api(kind, query, display, sort)

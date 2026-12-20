@@ -201,6 +201,8 @@ async def naver_search(
         count: 결과 수 (최대 50)
         sort: sim(정확도), date(최신순). 쇼핑은 asc(낮은 가격순), dsc(높은 가격순)도 가능
     """
+    if not settings.naver_search_enabled:
+        return "네이버 검색은 꺼 두었어요 (NAVER_SEARCH). 대신 web_search 를 쓰세요."
     try:
         items = await naver.search(kind, query, max(1, min(count, 50)), sort)
     except Exception as e:  # noqa: BLE001
