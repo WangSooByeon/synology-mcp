@@ -23,7 +23,7 @@ services:
       - no-new-privileges:true
     env_file: .env
     shm_size: "1gb"
-    mem_limit: 3g
+    mem_limit: ${MCP_MEM_LIMIT:-3g}   # .env 의 MCP_MEM_LIMIT 로 바꿀 수 있어요 (헤드리스 브라우저 탭 4개 + OCR 기준 3g)
     logging:
       driver: json-file
       options:
