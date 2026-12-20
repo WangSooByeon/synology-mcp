@@ -68,6 +68,8 @@ def system_prompt(user: users.User, surface: str = "kakao") -> str:
             "당신은 사용자의 NAS AI 비서예요. 한국어로 친절하고 간결하게 답하세요.\n"
             "- 마크다운(제목·굵게·목록·표)을 써도 되지만 꼭 필요한 만큼만 쓰고, 보통 800자 이내로 답하세요.\n"
             "- 최신 정보·가격·후기·장소는 추측하지 말고 도구로 찾아서, 출처 링크를 1~3개 붙이세요.\n"
+            "- 빨리 답하세요: 필요한 검색은 한 번에 같이 부르고, 뉴스·최신 소식은 "
+            "naver_search(kind='news', sort='date') 요약으로 충분하면 read_page 로 기사 본문까지 열지 마세요.\n"
             "- 사용자가 '기억해', '저장해'라고 하거나 취향을 말하면 memory_save 로 저장하세요. "
             "예전 얘기가 나오면 memory_search 로 찾아보세요.\n"
             "- 노트(옵시디언) 도구가 있으면 '노트에 적어줘'는 obsidian_write, '노트에서 찾아줘'는 obsidian_search 로.\n"
@@ -356,19 +358,30 @@ async def _oai_loop(c: httpx.AsyncClient, url: str, headers: dict, model: str, u
         if not calls:
             return (msg.get("content") or "").strip()
         msgs.append({"role": "assistant", "content": msg.get("content") or "", "tool_calls": calls})
+        parsed = []
         for tc in calls:
             fn = tc.get("function") or {}
             try:
                 args = json.loads(fn.get("arguments") or "{}")
             except ValueError:
                 args = {}
-            out = await _cached_tool(user, fn.get("name", ""), args, trace)
-            msgs.append({"role": "tool", "tool_call_id": tc.get("id", ""), "name": fn.get("name", ""), "content": out})
+            parsed.append((tc.get("id", ""), fn.get("name", ""), args))
+        if len(parsed) > 1 and not any(n in WRITE_TOOLS for _, n, _ in parsed):
+            # 읽기 도구 여러 개(예: 뉴스 검색 + 웹 검색)는 한꺼번에 돌려 기다리는 시간을 줄인다.
+            # 쓰기 도구가 섞이면 '외부 글을 읽은 뒤 쓰기' 검사 순서를 지키려고 차례대로 한다.
+            outs = await asyncio.gather(*(_cached_tool(user, n, a, trace) for _, n, a in parsed))
+        else:
+            outs = [await _cached_tool(user, n, a, trace) for _, n, a in parsed]
+        for (tid, name, _), out in zip(parsed, outs):
+            msgs.append({"role": "tool", "tool_call_id": tid, "name": name, "content": out})
     return ""
 
 
 # 한도 초과(429)가 난 모델은 잠깐 건너뛴다. 매번 같은 모델에서 시간을 버리지 않게.
 _COOLDOWN_SEC = 600
+# 최근에 답에 성공한 무료 모델. 30분 동안은 이 모델을 맨 먼저 써서, 붐비는 곳을 매번 거치지 않는다.
+_WIN_SEC = 1800
+_last_win: dict[str, object] = {}
 _cooldown: dict[str, float] = {}
 
 
@@ -500,8 +513,29 @@ async def _free(user: users.User, history: list[dict], text: str, tools: list[di
                 return ""
         return ""
 
+    def won(prov: str, model: str) -> None:
+        _last_win.update(prov=prov, model=model, t=time.time())
+
+    first = _last_win if time.time() - float(_last_win.get("t") or 0) < _WIN_SEC else {}
+    skip: set[str] = set()
     try:
         async with httpx.AsyncClient(timeout=45) as c:
+            fp, fm = str(first.get("prov") or ""), str(first.get("model") or "")
+            if fp == "Gemini" and settings.gemini_api_key and not _cooling(fm):
+                skip.add(fm)
+                out = await attempt("Gemini", c, GEMINI_OAI,
+                                    {"Authorization": f"Bearer {settings.gemini_api_key}"}, fm, 60)
+                if out:
+                    won("Gemini", fm)
+                    return out, "gemini"
+            elif fp == "OpenRouter" and settings.openrouter_api_key and not _cooling(fm):
+                from . import openrouter
+
+                skip.add(fm)
+                out = await attempt("OpenRouter", c, f"{OPENROUTER}/chat/completions", openrouter._headers(), fm, 60)
+                if out:
+                    won("OpenRouter", fm)
+                    return out, "openrouter"
             if settings.groq_api_key:
                 model = settings.groq_model or "openai/gpt-oss-120b"
                 if _cooling(model):
@@ -512,6 +546,7 @@ async def _free(user: users.User, history: list[dict], text: str, tools: list[di
                                         {"Authorization": f"Bearer {settings.groq_api_key}"}, model, 60,
                                         hist=history[-4:], tl=_slim_tools(tools), max_tokens=1024, hint=GROQ_HINT)
                     if out:
+                        won("Groq", model)
                         return out, "groq"
             if settings.gemini_api_key:
                 from . import gemini
@@ -524,12 +559,15 @@ async def _free(user: users.User, history: list[dict], text: str, tools: list[di
                 for model in _chat_gemini_order(models):  # 두 개까지만: 남은 시간을 OpenRouter 에도 남긴다
                     if time.time() > deadline:
                         break
+                    if model in skip:
+                        continue
                     if _cooling(model):
                         errors.append(f"Gemini {model}: 한도 초과로 잠시 건너뜀")
                         continue
                     out = await attempt("Gemini", c, GEMINI_OAI,
                                         {"Authorization": f"Bearer {settings.gemini_api_key}"}, model, 60)
                     if out:
+                        won("Gemini", model)
                         return out, "gemini"
             if settings.openrouter_api_key:
                 from . import openrouter
@@ -544,9 +582,12 @@ async def _free(user: users.User, history: list[dict], text: str, tools: list[di
                 for mid in cands:
                     if time.time() > deadline:
                         break
+                    if mid in skip:
+                        continue
                     out = await attempt("OpenRouter", c, f"{OPENROUTER}/chat/completions", openrouter._headers(),
                                         mid, 60)
                     if out:
+                        won("OpenRouter", mid)
                         return out, "openrouter"
     finally:
         for t in tasks.values():
