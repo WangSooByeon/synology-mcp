@@ -70,7 +70,7 @@ def test_news_uses_tavily_news_first(setting, monkeypatch):
 
     async def fake_tavily(query, limit=10, domains=None, topic="general", source="web"):
         seen["topic"] = topic
-        return [{"title": f"t{i}", "url": f"https://n/{i}", "snippet": ""} for i in range(4)]
+        return [{"title": f"기사 {i}", "url": f"https://n/{i}", "snippet": ""} for i in range(4)]
 
     monkeypatch.setattr(tavily, "search", fake_tavily)
     items = asyncio.run(websearch.news("오늘 주요 뉴스", 5))
