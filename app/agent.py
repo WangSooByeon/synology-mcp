@@ -364,15 +364,29 @@ async def _oai_loop(c: httpx.AsyncClient, url: str, headers: dict, model: str, u
     return ""
 
 
+# 한도 초과(429)가 난 모델은 잠깐 건너뛴다. 매번 같은 모델에서 시간을 버리지 않게.
+_COOLDOWN_SEC = 600
+_cooldown: dict[str, float] = {}
+
+
+def _cooling(model: str) -> bool:
+    return time.time() < _cooldown.get(model, 0)
+
+
+def _note_failure(model: str, err: Exception) -> None:
+    if " 429" in str(err) or "quota" in str(err).lower():
+        _cooldown[model] = time.time() + _COOLDOWN_SEC
+
+
 async def _free(user: users.User, history: list[dict], text: str, tools: list[dict],
                 trace: dict | None = None, system_text: str | None = None) -> tuple[str, str]:
     errors = []
     deadline = time.time() + 150  # 채팅 전체 제한(180초) 안에서 후보를 나눠 쓴다
     async with httpx.AsyncClient(timeout=45) as c:
         if settings.groq_api_key:
-            for model in ["llama-3.3-70b-versatile"]:
-                if time.time() > deadline:
-                    break
+            for model in [settings.groq_model or "openai/gpt-oss-120b"]:
+                if time.time() > deadline or _cooling(model):
+                    continue
                 try:
                     out = await asyncio.wait_for(
                         _oai_loop(c, "https://api.groq.com/openai/v1/chat/completions", {"Authorization": f"Bearer {settings.groq_api_key}"},
@@ -380,7 +394,8 @@ async def _free(user: users.User, history: list[dict], text: str, tools: list[di
                         timeout=max(10, min(90, deadline - time.time())))
                     if out:
                         return out, "groq"
-                except Exception as e:
+                except Exception as e:  # noqa: BLE001
+                    _note_failure(model, e)
                     errors.append(f"Groq {model}: {e}"[:120])
         if settings.gemini_api_key:
             from . import gemini
@@ -393,6 +408,9 @@ async def _free(user: users.User, history: list[dict], text: str, tools: list[di
             for model in models:
                 if time.time() > deadline:
                     break
+                if _cooling(model):
+                    errors.append(f"Gemini {model}: 한도 초과로 잠시 건너뜀")
+                    continue
                 try:
                     out = await asyncio.wait_for(
                         _oai_loop(c, GEMINI_OAI, {"Authorization": f"Bearer {settings.gemini_api_key}"},
@@ -401,6 +419,7 @@ async def _free(user: users.User, history: list[dict], text: str, tools: list[di
                     if out:
                         return out, "gemini"
                 except Exception as e:  # noqa: BLE001
+                    _note_failure(model, e)
                     errors.append(f"Gemini {model}: {e}"[:120])
         if settings.openrouter_api_key:
             from . import openrouter
@@ -422,11 +441,17 @@ async def _free(user: users.User, history: list[dict], text: str, tools: list[di
                     if out:
                         return out, "openrouter"
                 except Exception as e:  # noqa: BLE001
-                    errors.append(str(e)[:120])
-    if not (settings.gemini_api_key or settings.openrouter_api_key):
-        raise AgentError("답할 AI가 없어요. 주인이 GEMINI_API_KEY 나 OPENROUTER_API_KEY 를 넣어야 해요.")
+                    errors.append(f"OpenRouter {mid}: {e}"[:120])
+    if not settings.openrouter_api_key:
+        errors.append("OpenRouter: 키가 없어 못 씀 (OPENROUTER_API_KEY)")
+    if not (settings.groq_api_key or settings.gemini_api_key or settings.openrouter_api_key):
+        raise AgentError("답할 AI가 없어요. 주인이 GROQ_API_KEY, GEMINI_API_KEY, OPENROUTER_API_KEY 중 하나를 넣어야 해요.")
     log.warning("무료 AI 실패: %s", errors)
-    why = "; ".join(errors[:2])
+    # 회사마다 하나씩 보여 줘야 어디가 막혔는지 알 수 있다 (OpenRouter 가 안 보이던 문제)
+    seen: dict[str, str] = {}
+    for e in errors:
+        seen.setdefault(e.split(" ", 1)[0], e[:90])
+    why = "; ".join(seen.values()) or "후보 없음"
     raise AgentError(f"무료 AI들이 지금 붐벼서 답을 못 했어요. 잠시 후 다시 보내 주세요. ({why})")
 
 

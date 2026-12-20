@@ -22,6 +22,8 @@ log = logging.getLogger(__name__)
 FIELDS: dict[str, tuple[str, bool, Any, str]] = {
     "gemini_api_key": ("GEMINI_API_KEY", True, "", "Google Gemini API 키"),
     "gemini_model": ("GEMINI_MODEL", False, "auto", "Gemini 모델 (auto / pro / 모델 이름)"),
+    "groq_api_key": ("GROQ_API_KEY", True, "", "Groq API 키 (무료)"),
+    "groq_model": ("GROQ_MODEL", False, "openai/gpt-oss-120b", "Groq 모델 이름"),
     "openrouter_api_key": ("OPENROUTER_API_KEY", True, "", "OpenRouter API 키"),
     "openrouter_model": ("OPENROUTER_MODEL", False, "free", "OpenRouter 모델 (free = 무료 자동)"),
     "naver_client_id": ("NAVER_CLIENT_ID", True, "", "네이버 개발자센터 Client ID"),
@@ -253,6 +255,7 @@ def services() -> dict[str, dict]:
 
     return {
         "gemini": entry(["gemini_api_key", "gemini_model"], bool(settings.gemini_api_key)),
+        "groq": entry(["groq_api_key", "groq_model"], bool(settings.groq_api_key)),
         "openrouter": entry(["openrouter_api_key", "openrouter_model"], bool(settings.openrouter_api_key)),
         "naver_search": entry(
             ["naver_client_id", "naver_client_secret", "naver_hub_id", "naver_hub_secret"], settings.has_naver_api
