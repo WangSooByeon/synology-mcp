@@ -1,14 +1,17 @@
+# 버전을 고정해 둬요: NAS가 다시 빌드할 때마다 그날의 최신 버전이 들어와 갑자기 고장 나는 걸 막아요.
+# 올릴 때는 Dependabot PR이나 직접 수정으로 한 번에 하나씩 올리고, 자동 검사가 통과하는지 보세요.
+# (2026-12-20 CI에서 설치·통과한 버전)
 mcp==2.3.0
 playwright==1.65.3
-httpx>=0.27
-trafilatura>=2.0
-beautifulsoup4>=4.12
-lxml>=5.0
-uvicorn>=0.30
-youtube-transcript-api>=1.2,<2
-pillow>=11
-pillow-heif>=0.20
-markdown-it-py>=3.0
-anthropic>=2.20
-cryptography>=42
-pypdf>=4
+httpx==0.29.0
+trafilatura==2.4.0
+beautifulsoup4==4.15.0
+lxml==6.2.1
+uvicorn==0.58.0
+youtube-transcript-api==1.2.6
+pillow==13.0.0
+pillow-heif==1.9.0
+markdown-it-py==4.4.0
+anthropic==2.23.0
+cryptography==51.0.1
+pypdf==7.4.2

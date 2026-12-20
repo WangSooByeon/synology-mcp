@@ -427,13 +427,37 @@ async def _cached_tool(user: users.User, name: str, args: dict, trace: dict | No
     tasks = trace.get("_tool_tasks") if trace is not None else None
     if tasks is None:
         return (await run_tool(user, name, args, trace=trace))[0]
+    if name in WRITE_TOOLS:
+        # 앞 모델이 이미 저장했는데 시간 초과로 끊겨, 다음 모델이 비슷한 내용을 또 저장하는 것을 막는다.
+        # 같은 모델이 한 질문에서 여러 번 저장하는 것(예: 세 가지를 기억해 줘)은 그대로 둔다.
+        writes: dict = trace.setdefault("_writes", {})
+        model = str(trace.get("model") or "")
+        if name in writes and writes[name] != model:
+            return "이 질문에서 이미 저장했어요. 다시 저장하지 않았어요."
+        writes[name] = model
     key = json.dumps([name, args], sort_keys=True, ensure_ascii=False, default=str)
     task = tasks.get(key)
     if task is None:
-        task = asyncio.ensure_future(run_tool(user, name, args, trace=trace))
+        task = asyncio.ensure_future(_timed_tool(user, name, args, trace))
         tasks[key] = task
     out, _ = await asyncio.shield(task)
     return out
+
+
+async def _timed_tool(user: users.User, name: str, args: dict, trace: dict) -> tuple[str, bool]:
+    t = time.monotonic()
+    try:
+        return await run_tool(user, name, args, trace=trace)
+    finally:
+        trace.setdefault("_steps", []).append(f"도구 {name} {time.monotonic() - t:.1f}s")
+
+
+def _short_status(e: BaseException) -> str:
+    """걸린 시간 기록용 짧은 결과: 시간 초과 / HTTP 코드 / 오류 종류."""
+    if isinstance(e, asyncio.TimeoutError):
+        return "시간 초과"
+    m = re.search(r": (\d{3})\b", str(e))
+    return m.group(1) if m else type(e).__name__
 
 
 def _err_text(e: BaseException) -> str:
@@ -527,13 +551,31 @@ async def _news_fallback(user: users.User, text: str) -> str:
 async def _free(user: users.User, history: list[dict], text: str, tools: list[dict],
                 trace: dict | None = None, system_text: str | None = None,
                 budget: float = 150) -> tuple[str, str]:
-    """무료 AI 차례로 시도. budget 초 안에 답이 없으면 포기(웹 채팅은 45초, 그 뒤 뉴스 대체 목록)."""
+    """무료 AI 차례로 시도. budget 초 안에 답이 없으면 포기(웹 채팅은 45초, 그 뒤 뉴스 대체 목록).
+
+    끝나면 AI·도구별로 걸린 시간을 NAS 로그에 한 줄로 남긴다 (느릴 때 원인 찾기용)."""
+    if trace is None:
+        trace = {}
+    trace["_steps"] = []
+    t0 = time.monotonic()
+    outcome = "실패"
+    try:
+        out, engine = await _free_inner(user, history, text, tools, trace, system_text, budget)
+        outcome = f"{engine}/{trace.get('model') or ''}"
+        return out, engine
+    finally:
+        steps = trace.pop("_steps", [])
+        trace.pop("_writes", None)
+        log.info("채팅 시간 %.1fs [%s] %s", time.monotonic() - t0, outcome, " | ".join(steps) or "단계 없음")
+
+
+async def _free_inner(user: users.User, history: list[dict], text: str, tools: list[dict],
+                      trace: dict, system_text: str | None, budget: float) -> tuple[str, str]:
     errors: list[str] = []
     tried: set[str] = set()
     deadline = time.time() + budget
-    if trace is None:
-        trace = {}
     tasks: dict = trace.setdefault("_tool_tasks", {})
+    steps: list[str] = trace.setdefault("_steps", [])
     # 짧은 예산(웹 채팅)에서 뉴스 질문이면 대체 목록을 처음부터 같이 찾아 둔다.
     # 그래야 AI가 모두 실패해도 예산이 끝나자마자 목록을 보여 줄 수 있다.
     news_task = asyncio.ensure_future(_news_fallback(user, text)) if budget < 150 and _wants_news(text) else None
@@ -552,12 +594,16 @@ async def _free(user: users.User, history: list[dict], text: str, tools: list[di
             if left < 5:
                 errors.append(f"{prov} {model}: 시간이 모자라 그만둠")
                 return ""
+            t_try = time.monotonic()
             try:
-                return await asyncio.wait_for(
+                out = await asyncio.wait_for(
                     _oai_loop(c, url, headers, model, user, hist, text, tl,
                               trace=trace, system_text=sys_text, **kw),
                     timeout=min(cap, left))
+                steps.append(f"{prov} {model} {time.monotonic() - t_try:.1f}s {'ok' if out else '빈 답'}")
+                return out
             except Exception as e:  # noqa: BLE001
+                steps.append(f"{prov} {model} {time.monotonic() - t_try:.1f}s {_short_status(e)}")
                 # 503(잠깐 붐빔)은 3초 쉬고 한 번만 다시. 한도 초과(429)는 다시 해도 안 되니 바로 넘어간다.
                 if retry == 0 and " 503" in str(e) and deadline - time.time() > 15:
                     await asyncio.sleep(3)
