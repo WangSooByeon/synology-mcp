@@ -88,3 +88,20 @@ async def search(query: str, limit: int = 10, region: str = "kr-kr") -> list[dic
 
     _, html = await pool.get_html(f"{DDG}?q={quote_plus(query)}&kl={region}")
     return parse_ddg(html, limit)
+
+
+async def news(query: str, limit: int = 7) -> list[dict]:
+    """최신 뉴스: Tavily 뉴스 검색(키가 있으면) → 없거나 결과가 적으면 '검색어 + 뉴스' 웹 검색."""
+    import logging
+
+    from . import tavily
+
+    if tavily.configured():
+        try:
+            res = await tavily.search(query, limit, topic="news", source="news")
+            if len(res) >= 3:
+                return res
+        except Exception as e:  # noqa: BLE001
+            logging.getLogger(__name__).warning("Tavily 뉴스 검색 실패, 웹 검색으로: %s", e)
+    q = query if "뉴스" in query else f"{query} 뉴스"
+    return await search(q, limit)

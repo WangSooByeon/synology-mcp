@@ -201,6 +201,8 @@ async def naver_search(
         count: 결과 수 (최대 50)
         sort: sim(정확도), date(최신순). 쇼핑은 asc(낮은 가격순), dsc(높은 가격순)도 가능
     """
+    if not settings.naver_search_enabled:
+        return "네이버 검색은 꺼 두었어요 (NAVER_SEARCH). 대신 web_search 를 쓰세요."
     try:
         items = await naver.search(kind, query, max(1, min(count, 50)), sort)
     except Exception as e:  # noqa: BLE001
@@ -304,13 +306,15 @@ async def place_search(query: str, count: int = 10, near_lat: float = 0, near_lo
 @mcp.tool()
 @needs("research")
 async def web_search(query: str, count: int = 10) -> str:
-    """일반 웹 검색(Tavily 키가 있으면 Tavily, 없으면 DuckDuckGo) 결과 목록을 가져옵니다. 해외 사이트나 공식 홈페이지를 찾을 때 쓰세요.
+    """웹 검색(Tavily 키가 있으면 Tavily, 없으면 다음·DuckDuckGo) 결과 목록을 가져옵니다. 검색어에 '뉴스'를 넣으면 최신 뉴스를 찾아요.
 
     Args:
         query: 검색어
         count: 결과 수 (최대 30)
     """
-    items = await websearch.search(query, max(1, min(count, 30)))
+    n = max(1, min(count, 30))
+    # '뉴스'가 들어간 검색은 뉴스 전용 검색(Tavily 뉴스)으로 최신 기사를 먼저 찾는다
+    items = await (websearch.news(query, n) if "뉴스" in query else websearch.search(query, n))
     _remember("web", query, items)
     if not items:
         return f"'{query}' 웹 검색 결과가 없어요."

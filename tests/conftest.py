@@ -1,7 +1,11 @@
-import pytest
+import os
 
-from app import db
-from app.config import settings
+os.environ.setdefault("NAVER_SEARCH", "1")  # 기존 테스트는 네이버 검색이 켜진 상태를 가정
+
+import pytest  # noqa: E402
+
+from app import db  # noqa: E402
+from app.config import settings  # noqa: E402
 
 
 @pytest.fixture

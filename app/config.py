@@ -106,6 +106,9 @@ class Settings:
     # ---- Gemini (두 번째 의견) ---- https://aistudio.google.com/apikey
     gemini_api_key: str = field(default_factory=lambda: os.environ.get("GEMINI_API_KEY", "").strip())
     # ---- Groq (선택, 무료) ---- https://console.groq.com/keys
+    # 네이버 검색(API·화면 검색) 사용 여부. 기본 꺼짐: 키가 안 돼서 매번 브라우저로 돌아가며 느려졌음.
+    # 끄면 검색은 웹 검색(Tavily → 다음 → DuckDuckGo)으로, 쇼핑은 다나와로 한다. 네이버 로그인 쿠키 기능은 그대로.
+    naver_search_enabled: bool = field(default_factory=lambda: _bool("NAVER_SEARCH"))
     groq_api_key: str = field(default_factory=lambda: os.environ.get("GROQ_API_KEY", "").strip())
     # llama-3.3-70b-versatile 은 2026-08-16 종료됨. Groq 공식 권장 대체 모델이 기본값
     groq_model: str = field(default_factory=lambda: os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b").strip())
@@ -162,7 +165,7 @@ class Settings:
 
     @property
     def has_naver_api(self) -> bool:
-        return self.has_naver_hub or self.has_naver_devcenter
+        return self.naver_search_enabled and (self.has_naver_hub or self.has_naver_devcenter)
 
     @property
     def has_naver_hub(self) -> bool:

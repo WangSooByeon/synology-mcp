@@ -69,7 +69,7 @@ def system_prompt(user: users.User, surface: str = "kakao") -> str:
             "- 마크다운(제목·굵게·목록·표)을 써도 되지만 꼭 필요한 만큼만 쓰고, 보통 800자 이내로 답하세요.\n"
             "- 최신 정보·가격·후기·장소는 추측하지 말고 도구로 찾아서, 출처 링크를 1~3개 붙이세요.\n"
             "- 빨리 답하세요: 필요한 검색은 한 번에 같이 부르고, 뉴스·최신 소식은 "
-            "naver_search(kind='news', sort='date') 요약으로 충분하면 read_page 로 기사 본문까지 열지 마세요.\n"
+            "검색 결과 요약으로 충분하면 read_page 로 기사 본문까지 열지 마세요.\n"
             "- 사용자가 '기억해', '저장해'라고 하거나 취향을 말하면 memory_save 로 저장하세요. "
             "예전 얘기가 나오면 memory_search 로 찾아보세요.\n"
             "- 노트(옵시디언) 도구가 있으면 '노트에 적어줘'는 obsidian_write, '노트에서 찾아줘'는 obsidian_search 로.\n"
@@ -117,6 +117,8 @@ async def tool_specs(user: users.User) -> list[dict]:
     for t in await mcp.list_tools():
         if t.name not in BOT_TOOLS:
             continue
+        if t.name == "naver_search" and not settings.naver_search_enabled:
+            continue  # 꺼 두면 AI에게 보여 주지 않는다 (부르면 실패해서 시간만 듦)
         perm = BOT_TOOLS[t.name]
         if perm and not user.can(perm):
             continue
@@ -462,21 +464,37 @@ _NEWS_WORDS = ("뉴스", "소식", "속보", "헤드라인")
 
 
 async def _news_fallback(user: users.User, text: str) -> str:
-    """AI가 모두 붐빌 때 뉴스 질문이면 네이버 뉴스 최신 목록이라도 보여 준다 (AI 요약 없이)."""
+    """AI가 모두 붐빌 때 뉴스 질문이면 최신 뉴스 목록이라도 보여 준다 (AI 요약 없이).
+
+    네이버 검색을 켜 두었으면 네이버 뉴스 최신순, 아니면 웹 검색으로 찾는다."""
     if not any(w in text for w in _NEWS_WORDS) or not user.can("research"):
         return ""
     q = text
     for w in ("최신", "찾아줘", "알려줘", "보여줘", "검색해줘", "좀", "?", "요"):
         q = q.replace(w, " ")
     q = " ".join(q.split()) or "뉴스"
+    if settings.naver_search_enabled:
+        try:
+            out, failed = await asyncio.wait_for(
+                run_tool(user, "naver_search", {"query": q, "kind": "news", "count": 7, "sort": "date"}), timeout=15)
+        except Exception:  # noqa: BLE001
+            out, failed = "", True
+        if out and not failed and not out.startswith("❌") and "결과가 없어요" not in out:
+            return "무료 AI들이 지금 모두 붐벼서, AI 요약 없이 네이버 최신 뉴스 목록만 먼저 보여 드려요.\n\n" + out[:3000]
+    from . import websearch
+
     try:
-        out, failed = await asyncio.wait_for(
-            run_tool(user, "naver_search", {"query": q, "kind": "news", "count": 7, "sort": "date"}), timeout=15)
+        items = await asyncio.wait_for(websearch.news("오늘 주요 뉴스" if q == "뉴스" else q, 7), timeout=20)
     except Exception:  # noqa: BLE001
         return ""
-    if failed or not out or out.startswith("❌"):
+    if not items:
         return ""
-    return "무료 AI들이 지금 모두 붐벼서, AI 요약 없이 네이버 최신 뉴스 목록만 먼저 보여 드려요.\n\n" + out[:3000]
+    lines = ["무료 AI들이 지금 모두 붐벼서, AI 요약 없이 최신 뉴스 목록만 먼저 보여 드려요.", ""]
+    for i, it in enumerate(items[:7], 1):
+        lines.append(f"{i}. [{it.get('title', '')}]({it.get('url', '')})")
+        if it.get("snippet"):
+            lines.append(f"   {str(it['snippet'])[:160]}")
+    return "\n".join(lines)
 
 
 async def _free(user: users.User, history: list[dict], text: str, tools: list[dict],

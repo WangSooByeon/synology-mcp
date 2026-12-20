@@ -7,6 +7,7 @@ import logging
 from urllib.parse import urlparse
 
 from . import extract, naver, shopping, websearch
+from .config import settings
 from .text import truncate
 
 log = logging.getLogger(__name__)
@@ -43,15 +44,18 @@ async def gather(
 
     quota.check_and_count("research")  # 한도 초과 시 QuotaError (호출한 쪽에서 안내)
     errors: list[str] = []
-    tasks = {
-        "blog": _safe(naver.search("blog", query, 20), "네이버 블로그 검색", errors),
-        "web": _safe(websearch.search(query, 10), "웹 검색", errors),
-    }
+    use_naver = settings.naver_search_enabled
+    tasks = {"web": _safe(websearch.search(query, 10), "웹 검색", errors)}
+    if use_naver:
+        tasks["blog"] = _safe(naver.search("blog", query, 20), "네이버 블로그 검색", errors)
     if mode == "product":
         tasks["shop"] = _safe(shopping.search(query, 15), "쇼핑 가격 검색", errors)
-        tasks["cafe"] = _safe(naver.search("cafe", query, 10), "네이버 카페 검색", errors)
-    else:
+        if use_naver:
+            tasks["cafe"] = _safe(naver.search("cafe", query, 10), "네이버 카페 검색", errors)
+    elif use_naver:
         tasks["news"] = _safe(naver.search("news", query, 5), "네이버 뉴스 검색", errors)
+    else:
+        tasks["news"] = _safe(websearch.news(query, 5), "웹 뉴스 검색", errors)
 
     keys = list(tasks)
     results = dict(zip(keys, await asyncio.gather(*tasks.values())))
