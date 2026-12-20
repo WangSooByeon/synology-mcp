@@ -683,6 +683,13 @@ async def chat_manifest(request: Request) -> Response:
     )
 
 
+ASSETLINKS = '[{\n      "relation": ["delegate_permission/common.handle_all_urls"],\n      "target": {\n        "namespace": "android_app",\n        "package_name": "me.synology.guilpal.mcp.twa",\n        "sha256_cert_fingerprints": ["CE:C6:97:80:9D:64:F1:FE:83:3C:7D:E0:A1:57:8B:EE:40:4F:C3:BF:4B:CF:28:6C:7D:F2:92:23:41:22:08:A2"]\n      }\n    }]'
+
+
+async def assetlinks(request: Request) -> Response:
+    return Response(ASSETLINKS, media_type="application/json", headers=STATIC_HEADERS)
+
+
 async def chat_icon(request: Request) -> Response:
     return Response(ICON_SVG, media_type="image/svg+xml", headers=STATIC_HEADERS)
 
@@ -889,6 +896,7 @@ def register(mcp) -> None:
     mcp.custom_route("/chat", methods=["GET"])(chat_page)
     mcp.custom_route("/chat/manifest.json", methods=["GET"])(chat_manifest)
     mcp.custom_route("/chat/icon.svg", methods=["GET"])(chat_icon)
+    mcp.custom_route("/.well-known/assetlinks.json", methods=["GET"])(assetlinks)
     mcp.custom_route("/chat/icon-192.png", methods=["GET"])(_icon_png(192))
     mcp.custom_route("/chat/icon-512.png", methods=["GET"])(_icon_png(512))
     mcp.custom_route("/chat/style.css", methods=["GET"])(chat_css)
