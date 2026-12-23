@@ -64,8 +64,10 @@ Wait 노드로 몇 초 기다린 뒤 HTTP Request 노드로 조회합니다.
 ```
 
 - `result.status.state`가 `completed`면 끝. 결과 텍스트는 `result.artifacts[0].parts[0].text`에 있습니다.
-- `working`이면 Wait → tasks/get를 반복하세요. 예제 워크플로우는 IF 노드로 이 반복을 구성했습니다.
-- `failed`면 `result.status.message.parts[0].text`에 오류 사유가 있습니다.
+- `submitted`/`working`일 때만 Wait → tasks/get를 반복하세요. `completed`/`failed`/`canceled` 등 종료 상태에서는 반복을 멈춰야 합니다. 그렇지 않으면 실패한 작업을 무한히 조회하게 됩니다.
+- 예제 워크플로우는 이를 두 개의 IF로 구성했습니다: ① 진행 중(`submitted`/`working`)인가 → 아니면 종료, ② 폴링 **최대 12회**(5초 간격, 약 60초) 미만인가 → 아니면 시간 초과(`timed_out: true`)로 종료. 횟수는 Code 노드가 세어 `attempt`로 넘깁니다.
+- `failed`면 `result.status.message.parts[0].text`에 오류 사유가 있습니다. 예제 워크플로우는 종료 시 `state`/`result_text`/`error_text`/`attempts`/`timed_out`를 꺼내 줍니다.
+- HTTP Request 본문은 `={{ JSON.stringify({ ... }) }}` 표현식으로 쓰세요. 질문 문구에 따옴표·줄바꿈이 있어도 JSON이 깨지지 않습니다.
 - 취소는 `tasks/cancel` (params에 작업 ID).
 
 ## 주의

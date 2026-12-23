@@ -1,1 +1,358 @@
-{"connections":{"5초 기다리기":{"main":[[{"index":0,"node":"A2A 결과 조회 (tasks/get)","type":"main"}]]},"A2A 결과 조회 (tasks/get)":{"main":[[{"index":0,"node":"완료됐나?","type":"main"}]]},"A2A 작업 맡기기 (message/send)":{"main":[[{"index":0,"node":"5초 기다리기","type":"main"}]]},"수동 실행":{"main":[[{"index":0,"node":"A2A 작업 맡기기 (message/send)","type":"main"}]]},"완료됐나?":{"main":[[{"index":0,"node":"결과 텍스트 꺼내기","type":"main"}],[{"index":0,"node":"5초 기다리기","type":"main"}]]}},"meta":{"templateCredsSetupCompleted":false},"name":"A2A 작업 맡기기 (synology-mcp)","nodes":[{"id":"a2a-manual-trigger","name":"수동 실행","parameters":{},"position":[240,300],"type":"n8n-nodes-base.manualTrigger","typeVersion":1},{"credentials":{"httpHeaderAuth":{"id":null,"name":"A2A 토큰 (Header Auth: Authorization = Bearer <토큰>)"}},"id":"a2a-send","name":"A2A 작업 맡기기 (message/send)","notes":"URL을 본인 서버 주소로 바꾸고, Header Auth 자격증명을 연결하세요. 토큰을 본문에 넣지 마세요.","parameters":{"authentication":"genericCredentialType","genericAuthType":"httpHeaderAuth","jsonBody":"={\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"message/send\",\n  \"params\": {\n    \"message\": {\n      \"role\": \"user\",\n      \"parts\": [{ \"kind\": \"text\", \"text\": \"오늘 날씨와 뉴스 요약해줘\" }]\n    }\n  }\n}","method":"POST","options":{},"sendBody":true,"specifyBody":"json","url":"https://YOUR-SERVER.example.com/a2a"},"position":[460,300],"type":"n8n-nodes-base.httpRequest","typeVersion":4.2},{"id":"a2a-wait","name":"5초 기다리기","parameters":{"amount":5,"unit":"seconds"},"position":[680,300],"type":"n8n-nodes-base.wait","typeVersion":1.1,"webhookId":"a2a-wait-placeholder"},{"credentials":{"httpHeaderAuth":{"id":null,"name":"A2A 토큰 (Header Auth: Authorization = Bearer <토큰>)"}},"id":"a2a-get","name":"A2A 결과 조회 (tasks/get)","notes":"URL을 본인 서버 주소로 바꾸고, 같은 Header Auth 자격증명을 연결하세요.","parameters":{"authentication":"genericCredentialType","genericAuthType":"httpHeaderAuth","jsonBody":"={{ JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tasks/get', params: { id: $('A2A 작업 맡기기 (message/send)').first().json.result.id } }) }}","method":"POST","options":{},"sendBody":true,"specifyBody":"json","url":"https://YOUR-SERVER.example.com/a2a"},"position":[900,300],"type":"n8n-nodes-base.httpRequest","typeVersion":4.2},{"id":"a2a-if","name":"완료됐나?","parameters":{"conditions":{"combinator":"and","conditions":[{"id":"a2a-completed-cond","leftValue":"={{ $json.result.status.state }}","operator":{"operation":"equals","type":"string"},"rightValue":"completed"}],"options":{"caseSensitive":true,"leftValue":"","typeValidation":"strict","version":2}},"options":{}},"position":[1120,300],"type":"n8n-nodes-base.if","typeVersion":2.2},{"id":"a2a-done","name":"결과 텍스트 꺼내기","parameters":{"assignments":{"assignments":[{"id":"a2a-result-text","name":"result_text","type":"string","value":"={{ $json.result.artifacts?.[0]?.parts?.[0]?.text ?? '' }}"},{"id":"a2a-result-state","name":"state","type":"string","value":"={{ $json.result.status.state }}"}]},"options":{}},"position":[1340,200],"type":"n8n-nodes-base.set","typeVersion":3.4}],"pinData":{}}
+{
+  "name": "A2A 작업 맡기기 (synology-mcp)",
+  "nodes": [
+    {
+      "id": "a2a-manual-trigger",
+      "name": "수동 실행",
+      "parameters": {},
+      "position": [
+        240,
+        300
+      ],
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1
+    },
+    {
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": null,
+          "name": "A2A 토큰 (Header Auth: Authorization = Bearer <토큰>)"
+        }
+      },
+      "id": "a2a-send",
+      "name": "A2A 작업 맡기기 (message/send)",
+      "notes": "URL을 본인 서버 주소로 바꾸고, Header Auth 자격증명을 연결하세요. 본문은 JSON.stringify 표현식이라 따옴표·줄바꿈이 있어도 안전합니다. 질문 문구는 text 값만 바꾸세요.",
+      "parameters": {
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "jsonBody": "={{ JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'message/send', params: { message: { role: 'user', parts: [{ kind: 'text', text: '오늘 날씨와 뉴스 요약해줘' }] } } }) }}",
+        "method": "POST",
+        "options": {},
+        "sendBody": true,
+        "specifyBody": "json",
+        "url": "https://YOUR-SERVER.example.com/a2a"
+      },
+      "position": [
+        460,
+        300
+      ],
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2
+    },
+    {
+      "id": "a2a-init",
+      "name": "작업 ID·횟수 초기화",
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "a2a-task-id",
+              "name": "task_id",
+              "type": "string",
+              "value": "={{ $json.result.id }}"
+            },
+            {
+              "id": "a2a-attempt0",
+              "name": "attempt",
+              "type": "number",
+              "value": 0
+            }
+          ]
+        },
+        "options": {}
+      },
+      "position": [
+        680,
+        300
+      ],
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4
+    },
+    {
+      "id": "a2a-wait",
+      "name": "5초 기다리기",
+      "parameters": {
+        "amount": 5,
+        "unit": "seconds"
+      },
+      "position": [
+        900,
+        300
+      ],
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "webhookId": "a2a-wait-placeholder"
+    },
+    {
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": null,
+          "name": "A2A 토큰 (Header Auth: Authorization = Bearer <토큰>)"
+        }
+      },
+      "id": "a2a-get",
+      "name": "A2A 결과 조회 (tasks/get)",
+      "notes": "URL을 본인 서버 주소로 바꾸고, 같은 Header Auth 자격증명을 연결하세요.",
+      "parameters": {
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "jsonBody": "={{ JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tasks/get', params: { id: $json.task_id } }) }}",
+        "method": "POST",
+        "options": {},
+        "sendBody": true,
+        "specifyBody": "json",
+        "url": "https://YOUR-SERVER.example.com/a2a"
+      },
+      "position": [
+        1120,
+        300
+      ],
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2
+    },
+    {
+      "id": "a2a-count",
+      "name": "폴링 횟수 세기",
+      "parameters": {
+        "jsCode": "// 폴링 횟수를 세어 무한 루프를 막습니다 (최대 12회).\nconst prev = $('5초 기다리기').last().json;\nconst res = $input.first().json;\nreturn [{ json: { ...res, task_id: prev.task_id, attempt: (prev.attempt ?? 0) + 1 } }];"
+      },
+      "position": [
+        1340,
+        300
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "id": "a2a-if-state",
+      "name": "진행 중인가? (submitted/working)",
+      "parameters": {
+        "conditions": {
+          "combinator": "or",
+          "conditions": [
+            {
+              "id": "a2a-submitted",
+              "leftValue": "={{ $json.result.status.state }}",
+              "operator": {
+                "operation": "equals",
+                "type": "string"
+              },
+              "rightValue": "submitted"
+            },
+            {
+              "id": "a2a-working",
+              "leftValue": "={{ $json.result.status.state }}",
+              "operator": {
+                "operation": "equals",
+                "type": "string"
+              },
+              "rightValue": "working"
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          }
+        },
+        "options": {}
+      },
+      "position": [
+        1560,
+        300
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2
+    },
+    {
+      "id": "a2a-if-limit",
+      "name": "12회 미만인가?",
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "a2a-attempt-lt",
+              "leftValue": "={{ $json.attempt }}",
+              "operator": {
+                "operation": "lt",
+                "type": "number"
+              },
+              "rightValue": 12
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          }
+        },
+        "options": {}
+      },
+      "position": [
+        1780,
+        200
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2
+    },
+    {
+      "id": "a2a-done",
+      "name": "종료 결과 꺼내기",
+      "notes": "completed/failed/canceled 등 종료 상태, 또는 12회 초과(시간 초과)일 때 여기로 옵니다.",
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "a2a-result-state",
+              "name": "state",
+              "type": "string",
+              "value": "={{ $json.result.status.state }}"
+            },
+            {
+              "id": "a2a-result-text",
+              "name": "result_text",
+              "type": "string",
+              "value": "={{ $json.result.artifacts?.[0]?.parts?.[0]?.text ?? '' }}"
+            },
+            {
+              "id": "a2a-error-text",
+              "name": "error_text",
+              "type": "string",
+              "value": "={{ $json.result.status.message?.parts?.[0]?.text ?? '' }}"
+            },
+            {
+              "id": "a2a-attempts",
+              "name": "attempts",
+              "type": "number",
+              "value": "={{ $json.attempt }}"
+            },
+            {
+              "id": "a2a-timed-out",
+              "name": "timed_out",
+              "type": "boolean",
+              "value": "={{ $json.attempt >= 12 && ['submitted','working'].includes($json.result.status.state) }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "position": [
+        2000,
+        300
+      ],
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4
+    }
+  ],
+  "connections": {
+    "수동 실행": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "A2A 작업 맡기기 (message/send)",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "A2A 작업 맡기기 (message/send)": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "작업 ID·횟수 초기화",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "작업 ID·횟수 초기화": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "5초 기다리기",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "5초 기다리기": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "A2A 결과 조회 (tasks/get)",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "A2A 결과 조회 (tasks/get)": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "폴링 횟수 세기",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "폴링 횟수 세기": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "진행 중인가? (submitted/working)",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "진행 중인가? (submitted/working)": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "12회 미만인가?",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "종료 결과 꺼내기",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "12회 미만인가?": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "5초 기다리기",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "종료 결과 꺼내기",
+            "type": "main"
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}
