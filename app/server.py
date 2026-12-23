@@ -2348,6 +2348,9 @@ admin.register(mcp)
 from . import chat_web  # noqa: E402
 
 chat_web.register(mcp)  # /chat 가족용 PWA 웹 채팅 (자체 로그인 쿠키 인증)
+from . import a2a  # noqa: E402
+
+a2a.register(mcp)  # A2A: /.well-known/agent-card.json, POST /a2a (Bearer 인증 필수)
 sync_tool_registration()
 
 
