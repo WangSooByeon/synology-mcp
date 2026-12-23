@@ -844,7 +844,8 @@ async def a2a_tokens_endpoint(request: Request) -> Response:
     if not isinstance(body, dict):
         return _bad(request, '{"name": "muse-1", "agent": "muse"} 같은 JSON 객체가 필요해요.')
     expires = body.get("expires_days")
-    if expires is not None and not isinstance(expires, (int, float)):
+    if expires is not None and (isinstance(expires, bool)
+                                 or not isinstance(expires, (int, float))):
         return _bad(request, "expires_days 는 숫자여야 해요.")
     try:
         record, plain = a2a.issue_token(str(body.get("name") or ""),

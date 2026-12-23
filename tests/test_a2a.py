@@ -219,3 +219,30 @@ def test_a2a_token_revoke_and_expiry(setting, data_dir, monkeypatch):
                          (time.time() - 1, rec["id"]))
         assert a2a.verify_token(plain2) is None
         assert _rpc(c, "message/send", {"text": "x"}, token=plain2).status_code == 401
+
+
+def test_expires_days_validation(setting, data_dir, monkeypatch):
+    import math
+    import pytest
+    with _admin_client(setting, data_dir, monkeypatch) as c:
+        for bad in (True, False, math.nan, math.inf, -1, 0, "30", 3651):
+            with pytest.raises(ValueError):
+                a2a.issue_token("t", "muse", expires_days=bad)
+        h = {"Authorization": "Bearer adm-" + "test"}
+        for bad in (True, -1, "30"):
+            r = c.post("/api/admin/a2a-tokens",
+                       json={"name": "t", "agent": "muse", "expires_days": bad}, headers=h)
+            assert r.status_code == 400
+        # JSON NaN 본문도 400
+        r = c.post("/api/admin/a2a-tokens",
+                   content='{"name":"t","agent":"muse","expires_days":NaN}',
+                   headers={**h, "Content-Type": "application/json"})
+        assert r.status_code == 400
+
+
+def test_agent_card_no_personal_info(setting, data_dir, monkeypatch):
+    with _client(setting, data_dir, monkeypatch) as c:
+        card = c.get("/.well-known/agent-card.json").json()
+        text = str(card)
+        assert "왕수" not in text and "NAS" not in text
+        assert card["name"] == "family-ai"
