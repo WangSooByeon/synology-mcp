@@ -18,6 +18,7 @@ import asyncio
 import hashlib
 import hmac
 import logging
+import math
 import re
 import secrets
 import time
@@ -100,8 +101,11 @@ def issue_token(name: str, agent: str, expires_days: float | None = None) -> tup
     name, agent = (name or "").strip(), (agent or "").strip()
     if not _TOKEN_NAME.match(name) or not _TOKEN_NAME.match(agent):
         raise ValueError("토큰 이름과 에이전트는 영문·숫자·한글·_.:- 로 40자 이내여야 해요.")
-    if expires_days is not None and not (0 < float(expires_days) <= 3650):
-        raise ValueError("expires_days 는 0보다 크고 3650 이하여야 해요.")
+    if expires_days is not None:
+        if isinstance(expires_days, bool) or not isinstance(expires_days, (int, float)):
+            raise ValueError("expires_days 는 숫자여야 해요.")
+        if not math.isfinite(float(expires_days)) or not (0 < float(expires_days) <= 3650):
+            raise ValueError("expires_days 는 0보다 크고 3650 이하여야 해요.")
     _ensure_table()
     now = time.time()
     tid = uuid.uuid4().hex[:16]
@@ -294,8 +298,8 @@ def task_view(task: dict) -> dict:
 def agent_card() -> dict:
     base = settings.public_url
     return {
-        "name": "family-ai (synology-mcp)",
-        "description": "왕수님 NAS의 가족 AI 허브. 네이버·웹 리서치, 쇼핑 가격 추적, NAS 파일·사진, 브리핑을 무료 AI로 처리합니다.",
+        "name": "family-ai",
+        "description": "가족 AI 허브. 웹 리서치, 쇼핑 정보, 문서·사진 검색, 브리핑 작업을 읽기 전용으로 처리합니다.",
         "url": f"{base}/a2a" if base else "/a2a",
         "version": "1.0.0",
         "protocolVersion": "0.3.0",
@@ -306,12 +310,12 @@ def agent_card() -> dict:
         "securitySchemes": {"bearer": {"type": "http", "scheme": "bearer"}},
         "security": [{"bearer": []}],
         "skills": [
-            {"id": "research", "name": "리서치", "description": "네이버·웹 검색과 요약",
+            {"id": "research", "name": "리서치", "description": "웹 검색과 요약",
              "tags": ["search", "research"]},
-            {"id": "shopping", "name": "쇼핑", "description": "최저가 검색과 가격 추적",
+            {"id": "shopping", "name": "쇼핑", "description": "상품 가격 검색과 비교",
              "tags": ["shopping", "price"]},
-            {"id": "nas-files", "name": "NAS 파일·사진", "description": "NAS 문서·사진 검색과 정리",
-             "tags": ["nas", "files", "photo"]},
+            {"id": "files", "name": "문서·사진", "description": "문서·사진 검색",
+             "tags": ["files", "photo"]},
             {"id": "briefing", "name": "브리핑", "description": "뉴스·날씨·일정 브리핑",
              "tags": ["briefing"]},
         ],
