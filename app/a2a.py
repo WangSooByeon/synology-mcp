@@ -5,8 +5,10 @@
 
 인증: Bearer 토큰을 oauth.provider.load_access_token 으로 검증한다
 (정적 비밀키와 OAuth 토큰 모두 처리). 토큰이 없거나 틀리면 401 — 무인증으로 열지 않는다.
-실행: 기존 agent.chat(free_first=True) 재사용. 작업은 SQLite a2a_tasks 에 남는다.
-결제·삭제·외부 발송 같은 승인이 필요한 일의 자동 실행 차단은 2단계(input-required)에서 다룬다.
+실행: 기존 agent.chat(free_first=True, surface="a2a") 재사용. 작업은 SQLite a2a_tasks 에 남는다.
+규격은 A2A 0.3.0 으로 통일한다 (상태값·kind·parts·오류코드). SendMessage 등 v1 메서드명은
+호환용 별칭으로만 받는다. A2A surface 에서는 쓰기 도구를 차단한다 (읽기·검색만 자동 실행).
+승인 흐름(input-required)은 2단계에서 다룬다.
 """
 
 from __future__ import annotations
@@ -28,7 +30,7 @@ STATES = ("submitted", "working", "input-required", "completed", "failed", "canc
 _TERMINAL = ("completed", "failed", "canceled")
 _MAX_TEXT = 20000
 _sem = asyncio.Semaphore(2)  # 무료 AI 한도 보호: 동시 실행 제한
-_running: set[asyncio.Task] = set()
+_running: dict[str, asyncio.Task] = {}
 
 
 def _ensure_table() -> None:
@@ -68,51 +70,69 @@ def get_task(tid: str) -> dict | None:
     return dict(row) if row else None
 
 
-def _set_state(tid: str, state: str, result: str = "", error: str = "") -> None:
+def _transition(tid: str, from_states: tuple[str, ...], state: str,
+                result: str = "", error: str = "") -> bool:
+    """조건부 상태 전이. 이미 다른 상태면 False (취소/완료 경합 방지)."""
+    marks = ",".join("?" for _ in from_states)
     with db.write_tx() as c:
-        c.execute(
-            "UPDATE a2a_tasks SET state=?, result=?, error=?, updated=? WHERE id=?",
-            (state, result[:_MAX_TEXT], error[:2000], time.time(), tid),
+        cur = c.execute(
+            f"UPDATE a2a_tasks SET state=?, result=?, error=?, updated=?"
+            f" WHERE id=? AND state IN ({marks})",
+            (state, result[:_MAX_TEXT], error[:2000], time.time(), tid, *from_states),
         )
+        return cur.rowcount > 0
 
 
-def cancel_task(tid: str) -> dict | None:
+def cancel_task(tid: str) -> tuple[dict | None, bool]:
+    """(작업, 취소 가능 여부). 종료된 작업은 취소 불가. 실행 중이면 실제 Task도 멈춘다."""
     task = get_task(tid)
     if not task:
-        return None
-    if task["state"] not in _TERMINAL:
-        _set_state(tid, "canceled")
-        task = get_task(tid)
-    return task
+        return None, False
+    if task["state"] in _TERMINAL:
+        return task, False
+    if not _transition(tid, ("submitted", "working", "input-required"), "canceled"):
+        return get_task(tid), False  # 그 사이 종료됨
+    running = _running.get(tid)
+    if running is not None and not running.done():
+        running.cancel()
+    return get_task(tid), True
 
 
 async def run_task(tid: str) -> None:
     """작업을 실제로 실행한다. 취소됐으면 결과를 덮어쓰지 않는다."""
     async with _sem:
         task = get_task(tid)
-        if not task or task["state"] in _TERMINAL:
+        if not task:
             return
-        _set_state(tid, "working")
-        user = users.get(task["requester"]) or users.owner()
+        if not _transition(tid, ("submitted",), "working"):
+            return  # 취소됐거나 이미 실행/종료됨
+        user = users.get(task["requester"])
+        if user is None:
+            # 삭제/비활성/미존재 requester를 주인 권한으로 실행하지 않는다 (fail-closed)
+            _transition(tid, ("working",), "failed", error="unknown requester")
+            db.audit(task["requester"], "a2a_task", ok=False, detail=tid)
+            return
         try:
             from . import agent
 
             res = await agent.chat(user, [], task["input"], free_first=True, surface="a2a")
+        except asyncio.CancelledError:
+            _transition(tid, ("working",), "canceled")
+            db.audit(task["requester"], "a2a_task", ok=False, detail=tid)
+            raise
         except Exception as e:  # noqa: BLE001 - 실패도 작업 상태로 남긴다
             log.warning("A2A 작업 실패(%s): %s", tid, e)
-            if (get_task(tid) or {}).get("state") != "canceled":
-                _set_state(tid, "failed", error=f"{type(e).__name__}: {e}")
+            _transition(tid, ("working",), "failed", error=f"{type(e).__name__}: {e}")
             db.audit(task["requester"], "a2a_task", ok=False, detail=tid)
             return
-        if (get_task(tid) or {}).get("state") != "canceled":
-            _set_state(tid, "completed", result=res.reply)
+        _transition(tid, ("working",), "completed", result=res.reply)
         db.audit(task["requester"], "a2a_task", ok=True, detail=tid)
 
 
 def _spawn(tid: str) -> None:
     t = asyncio.create_task(run_task(tid))
-    _running.add(t)
-    t.add_done_callback(_running.discard)
+    _running[tid] = t
+    t.add_done_callback(lambda _t, _tid=tid: _running.pop(_tid, None))
 
 
 def task_view(task: dict) -> dict:
@@ -141,6 +161,7 @@ def agent_card() -> dict:
         "url": f"{base}/a2a" if base else "/a2a",
         "version": "1.0.0",
         "protocolVersion": "0.3.0",
+        "preferredTransport": "JSONRPC",
         "capabilities": {"streaming": False, "pushNotifications": False},
         "defaultInputModes": ["text/plain"],
         "defaultOutputModes": ["text/plain"],
@@ -167,6 +188,8 @@ def _extract_text(params: dict) -> str:
     msg = params.get("message") or {}
     if isinstance(msg, str):
         return msg
+    if not isinstance(msg, dict):
+        return str(params.get("text") or "")
     if msg.get("text"):
         return str(msg["text"])
     parts = msg.get("parts") or params.get("parts") or []
@@ -191,15 +214,21 @@ async def a2a_route(request: Request) -> JSONResponse:
 
         access = await provider.load_access_token(token)
     if not access or not access.subject:
-        return _rpc_error(None, -32001, "unauthorized", status=401)
+        return _rpc_error(None, -32000, "unauthorized", status=401)
     requester = access.subject
+    if users.get(requester) is None:
+        return _rpc_error(None, -32000, "unauthorized", status=401)
 
     try:
         body = await request.json()
     except Exception:  # noqa: BLE001
         return _rpc_error(None, -32700, "parse error", status=400)
+    if not isinstance(body, dict):
+        return _rpc_error(None, -32600, "invalid request", status=400)
     rid = body.get("id")
-    method = str(body.get("method") or "")
+    if not isinstance(body.get("method"), str) or not body.get("method"):
+        return _rpc_error(rid, -32600, "invalid request", status=400)
+    method = body["method"]
     params = body.get("params") or {}
     if not isinstance(params, dict):
         return _rpc_error(rid, -32602, "invalid params")
@@ -217,9 +246,11 @@ async def a2a_route(request: Request) -> JSONResponse:
         task = get_task(tid) if tid else None
         # 남의 작업은 없는 것으로 취급 (주인은 전체 조회 가능)
         if not task or (task["requester"] != requester and requester != users.OWNER):
-            return _rpc_error(rid, -32002, "task not found")
+            return _rpc_error(rid, -32001, "task not found")
         if method in ("CancelTask", "tasks/cancel"):
-            task = cancel_task(tid)
+            task, cancelable = cancel_task(tid)
+            if not cancelable:
+                return _rpc_error(rid, -32002, "task not cancelable")
         return JSONResponse({"jsonrpc": "2.0", "id": rid, "result": task_view(task)})  # type: ignore[arg-type]
 
     return _rpc_error(rid, -32601, f"method not found: {method}")
