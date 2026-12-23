@@ -153,3 +153,69 @@ def test_agent_card_protocol_version(setting, data_dir, monkeypatch):
         card = c.get("/.well-known/agent-card.json").json()
         assert card["protocolVersion"] == "0.3.0"
         assert card["preferredTransport"] == "JSONRPC"
+
+
+def _admin_client(setting, data_dir, monkeypatch):
+    setting(admin_api_token="adm-test")
+    return _client(setting, data_dir, monkeypatch)
+
+
+def test_a2a_token_issue_and_use(setting, data_dir, monkeypatch):
+    seen = {}
+    async def fake_chat(user, history, text, *, free_first=True, surface="web"):
+        seen["name"], seen["perms"] = user.name, list(user.perms)
+        return agent.ChatResult(reply="ok", engine="fake", model="fake")
+    with _admin_client(setting, data_dir, monkeypatch) as c:
+        monkeypatch.setattr(agent, "chat", fake_chat)
+        h = {"Authorization": "Bearer adm-test"}
+        # 관리자 인증 없이는 발급 불가
+        assert c.post("/api/admin/a2a-tokens",
+                      json={"name": "muse-1", "agent": "muse"}).status_code == 401
+        r = c.post("/api/admin/a2a-tokens",
+                   json={"name": "muse-1", "agent": "muse", "expires_days": 30}, headers=h)
+        assert r.status_code == 201
+        plain = r.json()["token"]
+        assert plain.startswith("a2a_") and "token_hash" not in r.text
+        # 목록에는 평문·해시가 없다
+        lst = c.get("/api/admin/a2a-tokens", headers=h).json()["tokens"]
+        assert lst[0]["name"] == "muse-1" and plain not in str(lst)
+        # DB에는 해시만
+        from app import db
+        row = db.conn().execute("SELECT token_hash FROM a2a_tokens").fetchone()
+        assert plain not in row[0] and len(row[0]) == 64
+        # 전용 토큰으로 작업 실행: user 권한, 주인 승격 없음
+        tid = _rpc(c, "message/send", {"text": "안녕"}, token=plain).json()["result"]["id"]
+        for _ in range(50):
+            got = _rpc(c, "tasks/get", {"id": tid}, token=plain).json()["result"]
+            if got["status"]["state"] == "completed":
+                break
+            time.sleep(0.1)
+        assert got["status"]["state"] == "completed"
+        assert seen["name"] == "a2a:muse" and seen["perms"] == ["research"]
+        assert got["metadata"]["token_name"] == "muse-1"
+        assert got["metadata"]["agent"] == "muse"
+        # 감사 로그에 토큰 이름·에이전트만, 원문·해시 없음
+        from app import db as _db
+        details = " ".join(r["detail"] for r in _db.audit_recent(20))
+        assert "token=muse-1" in details and plain not in details and row[0] not in details
+
+
+def test_a2a_token_revoke_and_expiry(setting, data_dir, monkeypatch):
+    with _admin_client(setting, data_dir, monkeypatch) as c:
+        h = {"Authorization": "Bearer adm-test"}
+        r = c.post("/api/admin/a2a-tokens",
+                   json={"name": "arari-1", "agent": "arari"}, headers=h)
+        plain, tid = r.json()["token"], r.json()["record"]["id"]
+        assert _rpc(c, "message/send", {"text": "x"}, token=plain).status_code == 200
+        # 1클릭 폐기 후에는 401
+        assert c.post("/api/admin/a2a-tokens/revoke",
+                      json={"id": tid}, headers=h).status_code == 200
+        assert _rpc(c, "message/send", {"text": "x"}, token=plain).status_code == 401
+        # 만료된 토큰도 401
+        rec, plain2 = a2a.issue_token("old", "claude", expires_days=1)
+        from app import db
+        with db.write_tx() as conn:
+            conn.execute("UPDATE a2a_tokens SET expires_at=? WHERE id=?",
+                         (time.time() - 1, rec["id"]))
+        assert a2a.verify_token(plain2) is None
+        assert _rpc(c, "message/send", {"text": "x"}, token=plain2).status_code == 401

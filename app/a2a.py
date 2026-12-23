@@ -3,8 +3,9 @@
 - GET  /.well-known/agent-card.json : 이 서버가 할 수 있는 일 소개 (비밀 없음)
 - POST /a2a : JSON-RPC SendMessage / GetTask / CancelTask
 
-인증: Bearer 토큰을 oauth.provider.load_access_token 으로 검증한다
-(정적 비밀키와 OAuth 토큰 모두 처리). 토큰이 없거나 틀리면 401 — 무인증으로 열지 않는다.
+인증: A2A 전용 토큰(관리자 발급, DB에는 SHA-256 해시만 저장) 또는 OAuth 토큰.
+전용 토큰은 user 권한(읽기 전용)으로 매핑되며 주인으로 승격되지 않는다.
+토큰이 없거나 틀리면 401 — 무인증으로 열지 않는다.
 실행: 기존 agent.chat(free_first=True, surface="a2a") 재사용. 작업은 SQLite a2a_tasks 에 남는다.
 규격은 A2A 0.3.0 으로 통일한다 (상태값·kind·parts·오류코드). SendMessage 등 v1 메서드명은
 호환용 별칭으로만 받는다. A2A surface 에서는 쓰기 도구를 차단한다 (읽기·검색만 자동 실행).
@@ -14,7 +15,11 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import logging
+import re
+import secrets
 import time
 import uuid
 
@@ -34,7 +39,8 @@ _running: dict[str, asyncio.Task] = {}
 
 
 def _ensure_table() -> None:
-    db.conn().execute(
+    c = db.conn()
+    c.execute(
         """
         CREATE TABLE IF NOT EXISTS a2a_tasks (
             id TEXT PRIMARY KEY,
@@ -45,21 +51,132 @@ def _ensure_table() -> None:
             result TEXT NOT NULL DEFAULT '',
             error TEXT NOT NULL DEFAULT '',
             created REAL NOT NULL,
-            updated REAL NOT NULL
+            updated REAL NOT NULL,
+            token_id TEXT NOT NULL DEFAULT '',
+            token_name TEXT NOT NULL DEFAULT '',
+            agent TEXT NOT NULL DEFAULT ''
+        )
+        """
+    )
+    cols = {r[1] for r in c.execute("PRAGMA table_info(a2a_tasks)")}
+    for col in ("token_id", "token_name", "agent"):
+        if col not in cols:
+            c.execute(f"ALTER TABLE a2a_tasks ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
+    c.execute(
+        """
+        CREATE TABLE IF NOT EXISTS a2a_tokens (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            agent TEXT NOT NULL,
+            token_hash TEXT NOT NULL UNIQUE,
+            created REAL NOT NULL,
+            expires_at REAL,
+            revoked_at REAL,
+            last_used_at REAL
         )
         """
     )
 
 
-def create_task(requester: str, text: str, assignee: str = "nas-ai") -> dict:
+# ---- A2A 전용 토큰 -------------------------------------------------------------
+# 평문은 발급 직후 한 번만 반환하고 DB에는 SHA-256 해시만 남긴다.
+# 에이전트별(muse/claude/arari 등)로 따로 발급하고 1클릭 폐기할 수 있다.
+
+_TOKEN_NAME = re.compile(r"^[0-9A-Za-z가-힣_.:-]{1,40}$")
+
+
+def _token_hash(plain: str) -> str:
+    return hashlib.sha256(plain.encode()).hexdigest()
+
+
+def _public_token(row: dict) -> dict:
+    """해시를 뺀 토큰 정보."""
+    return {k: row.get(k) for k in
+            ("id", "name", "agent", "created", "expires_at", "revoked_at", "last_used_at")}
+
+
+def issue_token(name: str, agent: str, expires_days: float | None = None) -> tuple[dict, str]:
+    """(공개 정보, 평문 토큰). 평문은 이 반환값으로만 한 번 볼 수 있다."""
+    name, agent = (name or "").strip(), (agent or "").strip()
+    if not _TOKEN_NAME.match(name) or not _TOKEN_NAME.match(agent):
+        raise ValueError("토큰 이름과 에이전트는 영문·숫자·한글·_.:- 로 40자 이내여야 해요.")
+    if expires_days is not None and not (0 < float(expires_days) <= 3650):
+        raise ValueError("expires_days 는 0보다 크고 3650 이하여야 해요.")
+    _ensure_table()
+    now = time.time()
+    tid = uuid.uuid4().hex[:16]
+    plain = f"a2a_{secrets.token_urlsafe(32)}"
+    expires_at = now + float(expires_days) * 86400 if expires_days else None
+    with db.write_tx() as c:
+        c.execute(
+            "INSERT INTO a2a_tokens(id, name, agent, token_hash, created, expires_at)"
+            " VALUES (?,?,?,?,?,?)",
+            (tid, name, agent, _token_hash(plain), now, expires_at),
+        )
+    db.audit("admin", "a2a_token_issue", detail=f"{name}/{agent}")
+    return _public_token(get_token_record(tid)), plain  # type: ignore[arg-type]
+
+
+def get_token_record(tid: str) -> dict | None:
+    _ensure_table()
+    row = db.conn().execute("SELECT * FROM a2a_tokens WHERE id=?", (tid,)).fetchone()
+    return dict(row) if row else None
+
+
+def list_tokens() -> list[dict]:
+    _ensure_table()
+    rows = db.conn().execute("SELECT * FROM a2a_tokens ORDER BY created").fetchall()
+    return [_public_token(dict(r)) for r in rows]
+
+
+def revoke_token(tid: str) -> dict | None:
+    """1클릭 폐기. 이미 폐기됐으면 그대로 돌려주고, 없으면 None."""
+    _ensure_table()
+    with db.write_tx() as c:
+        cur = c.execute(
+            "UPDATE a2a_tokens SET revoked_at=? WHERE id=? AND revoked_at IS NULL",
+            (time.time(), tid),
+        )
+        changed = cur.rowcount > 0
+    row = get_token_record(tid)
+    if row and changed:
+        db.audit("admin", "a2a_token_revoke", detail=f"{row['name']}/{row['agent']}")
+    return _public_token(row) if row else None
+
+
+def verify_token(plain: str) -> dict | None:
+    """전용 토큰 검증. 폐기·만료됐으면 None. 원문·해시는 로그에 남기지 않는다."""
+    if not plain or not plain.startswith("a2a_"):
+        return None
+    _ensure_table()
+    digest = _token_hash(plain)
+    row = db.conn().execute(
+        "SELECT * FROM a2a_tokens WHERE token_hash=?", (digest,)).fetchone()
+    if not row:
+        return None
+    rec = dict(row)
+    if not hmac.compare_digest(digest, rec["token_hash"]):
+        return None
+    now = time.time()
+    if rec.get("revoked_at") or (rec.get("expires_at") and rec["expires_at"] <= now):
+        return None
+    with db.write_tx() as c:
+        c.execute("UPDATE a2a_tokens SET last_used_at=? WHERE id=?", (now, rec["id"]))
+    return _public_token(rec)
+
+
+def create_task(requester: str, text: str, assignee: str = "nas-ai",
+                token: dict | None = None) -> dict:
     _ensure_table()
     now = time.time()
     tid = uuid.uuid4().hex
     with db.write_tx() as c:
         c.execute(
-            "INSERT INTO a2a_tasks(id, requester, assignee, state, input, created, updated)"
-            " VALUES (?,?,?,'submitted',?,?,?)",
-            (tid, requester, assignee or "nas-ai", text[:_MAX_TEXT], now, now),
+            "INSERT INTO a2a_tasks(id, requester, assignee, state, input, created, updated,"
+            " token_id, token_name, agent) VALUES (?,?,?,'submitted',?,?,?,?,?,?)",
+            (tid, requester, assignee or "nas-ai", text[:_MAX_TEXT], now, now,
+             (token or {}).get("id", ""), (token or {}).get("name", ""),
+             (token or {}).get("agent", "")),
         )
     return get_task(tid)  # type: ignore[return-value]
 
@@ -98,6 +215,13 @@ def cancel_task(tid: str) -> tuple[dict | None, bool]:
     return get_task(tid), True
 
 
+def _audit_detail(task: dict) -> str:
+    """감사 로그용: 작업 id와 토큰 이름·에이전트만 (원문·해시 금지)."""
+    if task.get("token_name"):
+        return f"{task['id']} token={task['token_name']} agent={task.get('agent', '')}"
+    return task["id"]
+
+
 async def run_task(tid: str) -> None:
     """작업을 실제로 실행한다. 취소됐으면 결과를 덮어쓰지 않는다."""
     async with _sem:
@@ -106,11 +230,24 @@ async def run_task(tid: str) -> None:
             return
         if not _transition(tid, ("submitted",), "working"):
             return  # 취소됐거나 이미 실행/종료됨
-        user = users.get(task["requester"])
+        if task.get("token_id"):
+            # 전용 토큰 작업: user 권한(읽기 전용)으로만 실행, 주인 승격 금지.
+            # 토큰이 그 사이 폐기·만료됐으면 실행하지 않는다.
+            rec = get_token_record(task["token_id"])
+            now = time.time()
+            if (not rec or rec.get("revoked_at")
+                    or (rec.get("expires_at") and rec["expires_at"] <= now)):
+                _transition(tid, ("working",), "failed", error="token revoked or expired")
+                db.audit(task["requester"], "a2a_task", ok=False,
+                         detail=f"{tid} token={task.get('token_name','')} agent={task.get('agent','')}")
+                return
+            user = users.User(name=task["requester"], perms=["research"])
+        else:
+            user = users.get(task["requester"])
         if user is None:
             # 삭제/비활성/미존재 requester를 주인 권한으로 실행하지 않는다 (fail-closed)
             _transition(tid, ("working",), "failed", error="unknown requester")
-            db.audit(task["requester"], "a2a_task", ok=False, detail=tid)
+            db.audit(task["requester"], "a2a_task", ok=False, detail=_audit_detail(task))
             return
         try:
             from . import agent
@@ -118,15 +255,15 @@ async def run_task(tid: str) -> None:
             res = await agent.chat(user, [], task["input"], free_first=True, surface="a2a")
         except asyncio.CancelledError:
             _transition(tid, ("working",), "canceled")
-            db.audit(task["requester"], "a2a_task", ok=False, detail=tid)
+            db.audit(task["requester"], "a2a_task", ok=False, detail=_audit_detail(task))
             raise
         except Exception as e:  # noqa: BLE001 - 실패도 작업 상태로 남긴다
             log.warning("A2A 작업 실패(%s): %s", tid, e)
             _transition(tid, ("working",), "failed", error=f"{type(e).__name__}: {e}")
-            db.audit(task["requester"], "a2a_task", ok=False, detail=tid)
+            db.audit(task["requester"], "a2a_task", ok=False, detail=_audit_detail(task))
             return
         _transition(tid, ("working",), "completed", result=res.reply)
-        db.audit(task["requester"], "a2a_task", ok=True, detail=tid)
+        db.audit(task["requester"], "a2a_task", ok=True, detail=_audit_detail(task))
 
 
 def _spawn(tid: str) -> None:
@@ -142,7 +279,8 @@ def task_view(task: dict) -> dict:
         "kind": "task",
         "status": {"state": task["state"]},
         "metadata": {"requester": task["requester"], "assignee": task["assignee"],
-                     "created": task["created"], "updated": task["updated"]},
+                     "created": task["created"], "updated": task["updated"],
+                     "token_name": task.get("token_name", ""), "agent": task.get("agent", "")},
     }
     if task.get("result"):
         view["artifacts"] = [{"artifactId": f"{task['id']}-result", "name": "result",
@@ -208,16 +346,21 @@ async def a2a_route(request: Request) -> JSONResponse:
     # 인증 먼저: 토큰 없거나 틀리면 무조건 401 (fail-open 금지)
     auth = request.headers.get("authorization", "")
     token = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
-    access = None
-    if token:
-        from .oauth import provider
+    token_rec = verify_token(token) if token else None
+    if token_rec:
+        # 전용 토큰: 에이전트별 user 권한으로 매핑 (주인 승격 없음)
+        requester = f"a2a:{token_rec['agent']}"
+    else:
+        access = None
+        if token:
+            from .oauth import provider
 
-        access = await provider.load_access_token(token)
-    if not access or not access.subject:
-        return _rpc_error(None, -32000, "unauthorized", status=401)
-    requester = access.subject
-    if users.get(requester) is None:
-        return _rpc_error(None, -32000, "unauthorized", status=401)
+            access = await provider.load_access_token(token)
+        if not access or not access.subject:
+            return _rpc_error(None, -32000, "unauthorized", status=401)
+        requester = access.subject
+        if users.get(requester) is None:
+            return _rpc_error(None, -32000, "unauthorized", status=401)
 
     try:
         body = await request.json()
@@ -237,7 +380,8 @@ async def a2a_route(request: Request) -> JSONResponse:
         text = _extract_text(params).strip()
         if not text:
             return _rpc_error(rid, -32602, "message text is required")
-        task = create_task(requester, text, str(params.get("assignee") or "nas-ai"))
+        task = create_task(requester, text, str(params.get("assignee") or "nas-ai"),
+                           token=token_rec)
         _spawn(task["id"])
         return JSONResponse({"jsonrpc": "2.0", "id": rid, "result": task_view(task)})
 
