@@ -7,6 +7,7 @@
 - GET  /api/admin/users  : 권한 목록(PERMS)·기본 권한·저장된 사용자 목록 (token·password_hash 는 절대 안 보냄)
 - POST /api/admin/users  : 사용자 생성/수정(권한·활성·비밀번호·위치 기기). 'owner' 는 만들거나 바꿀 수 없음
 - DELETE /api/admin/users/{name} (또는 POST /api/admin/users/delete {"name": ...}) : 사용자 삭제. 'owner' 는 삭제 불가
+- GET/POST /api/admin/a2a-tokens : A2A 전용 토큰 목록/발급(평문은 발급 응답 1회만), POST .../revoke·DELETE .../{id} 폐기
 - GET  /api/admin/audit  : 감사 로그·사용량 집계 (?days=7&user=&tool=&limit=100)
 - POST /api/admin/chat   : 웹/미니앱 AI 채팅. {"message": "...", "session_id": "miniapp", "reset": false}
 - DELETE /api/admin/chat : 세션 대화 기록 초기화 (?session_id=... 또는 {"session_id": "..."})
@@ -29,7 +30,7 @@ from typing import Any
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
-from . import agent, audit, datalab, daum, db, dsm, gemini, naver, openrouter, runtime_config, tavily, users
+from . import a2a, agent, audit, datalab, daum, db, dsm, gemini, naver, openrouter, runtime_config, tavily, users
 from .config import settings
 from .ratelimit import LoginLimiter, client_ip
 
@@ -822,6 +823,60 @@ async def audit_endpoint(request: Request) -> Response:
     return _json({"ok": True, "audit": data}, 200, request)
 
 
+# ---- /api/admin/a2a-tokens ----------------------------------------------------
+#
+# A2A 전용 토큰: 에이전트별 발급, DB에는 해시만, 평문은 발급 응답에서 한 번만.
+# 관리자 인증(ADMIN_API_TOKEN) 없이는 발급·폐기할 수 없다.
+
+
+async def a2a_tokens_endpoint(request: Request) -> Response:
+    if request.method == "OPTIONS":
+        return _preflight(request)
+    ok, err = _check_auth(request)
+    if not ok:
+        return err  # type: ignore[return-value]
+    if request.method == "GET":
+        return _json({"ok": True, "tokens": a2a.list_tokens()}, 200, request)
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        return _bad(request, "JSON 본문이 필요해요.")
+    if not isinstance(body, dict):
+        return _bad(request, '{"name": "muse-1", "agent": "muse"} 같은 JSON 객체가 필요해요.')
+    expires = body.get("expires_days")
+    if expires is not None and not isinstance(expires, (int, float)):
+        return _bad(request, "expires_days 는 숫자여야 해요.")
+    try:
+        record, plain = a2a.issue_token(str(body.get("name") or ""),
+                                        str(body.get("agent") or ""), expires)
+    except ValueError as e:
+        return _bad(request, str(e))
+    # 평문 토큰은 이 응답 한 번만 보여준다 (다시 조회 불가)
+    return _json({"ok": True, "token": plain, "record": record}, 201, request)
+
+
+async def a2a_token_revoke_endpoint(request: Request) -> Response:
+    """POST /api/admin/a2a-tokens/revoke {"id": ...} 또는 DELETE /api/admin/a2a-tokens/{id}"""
+    if request.method == "OPTIONS":
+        return _preflight(request)
+    ok, err = _check_auth(request)
+    if not ok:
+        return err  # type: ignore[return-value]
+    tid = request.path_params.get("id", "")
+    if not tid:
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            return _bad(request, "JSON 본문이 필요해요.")
+        tid = str(body.get("id") or "") if isinstance(body, dict) else ""
+    if not tid:
+        return _bad(request, "토큰 id가 필요해요.")
+    record = a2a.revoke_token(tid)
+    if record is None:
+        return _bad(request, "그 토큰이 없어요.", error="not_found", status=404)
+    return _json({"ok": True, "revoked": record}, 200, request)
+
+
 # ---- 라우트 등록 ---------------------------------------------------------------
 
 
@@ -835,3 +890,6 @@ def register(mcp) -> None:
     mcp.custom_route("/api/admin/users/{name}", methods=["DELETE", "OPTIONS"])(user_delete_endpoint)
     mcp.custom_route("/api/admin/chat", methods=["POST", "DELETE", "OPTIONS"])(chat_endpoint)
     mcp.custom_route("/api/admin/audit", methods=["GET", "OPTIONS"])(audit_endpoint)
+    mcp.custom_route("/api/admin/a2a-tokens", methods=["GET", "POST", "OPTIONS"])(a2a_tokens_endpoint)
+    mcp.custom_route("/api/admin/a2a-tokens/revoke", methods=["POST", "OPTIONS"])(a2a_token_revoke_endpoint)
+    mcp.custom_route("/api/admin/a2a-tokens/{id}", methods=["DELETE", "OPTIONS"])(a2a_token_revoke_endpoint)
