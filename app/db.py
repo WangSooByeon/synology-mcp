@@ -65,6 +65,18 @@ CREATE TABLE IF NOT EXISTS audit_log (
     detail TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS audit_log_ts ON audit_log(ts);
+CREATE TABLE IF NOT EXISTS a2a_tasks (
+    id TEXT PRIMARY KEY,
+    requester TEXT NOT NULL,
+    assignee TEXT NOT NULL DEFAULT 'nas-ai',
+    state TEXT NOT NULL DEFAULT 'submitted',
+    input TEXT NOT NULL DEFAULT '',
+    result TEXT NOT NULL DEFAULT '',
+    error TEXT NOT NULL DEFAULT '',
+    created REAL NOT NULL,
+    updated REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS a2a_tasks_req ON a2a_tasks(requester, created);
 CREATE TABLE IF NOT EXISTS daily_usage (
     day TEXT NOT NULL,
     user TEXT NOT NULL,
