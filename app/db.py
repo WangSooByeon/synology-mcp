@@ -77,7 +77,11 @@ CREATE TABLE IF NOT EXISTS a2a_tasks (
     updated REAL NOT NULL,
     token_id TEXT NOT NULL DEFAULT '',
     token_name TEXT NOT NULL DEFAULT '',
-    agent TEXT NOT NULL DEFAULT ''
+    agent TEXT NOT NULL DEFAULT '',
+    status_message TEXT NOT NULL DEFAULT '',
+    stage_started_at REAL,
+    stage_ai_waiting_at REAL,
+    stage_finished_at REAL
 );
 CREATE INDEX IF NOT EXISTS a2a_tasks_req ON a2a_tasks(requester, created);
 CREATE TABLE IF NOT EXISTS a2a_tokens (
@@ -119,9 +123,12 @@ def _migrate(c: sqlite3.Connection) -> None:
             c.execute(f"ALTER TABLE {table} ADD COLUMN user TEXT NOT NULL DEFAULT 'owner'")
         c.execute(f"CREATE INDEX IF NOT EXISTS {table}_user ON {table}(user)")
     cols = {r[1] for r in c.execute("PRAGMA table_info(a2a_tasks)")}
-    for col in ("token_id", "token_name", "agent"):
+    for col in ("token_id", "token_name", "agent", "status_message"):
         if cols and col not in cols:
             c.execute(f"ALTER TABLE a2a_tasks ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
+    for col in ("stage_started_at", "stage_ai_waiting_at", "stage_finished_at"):
+        if cols and col not in cols:
+            c.execute(f"ALTER TABLE a2a_tasks ADD COLUMN {col} REAL")
 
 
 def conn() -> sqlite3.Connection:

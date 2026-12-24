@@ -246,3 +246,30 @@ def test_agent_card_no_personal_info(setting, data_dir, monkeypatch):
         text = str(card)
         assert "왕수" not in text and "NAS" not in text
         assert card["name"] == "family-ai"
+
+
+def test_status_message_and_stage_timestamps(setting, data_dir, monkeypatch):
+    import asyncio
+    task = a2a.create_task("owner", "hello")
+    view = a2a.task_view(task)
+    assert view["metadata"]["status_message"] == "작업 접수됨"
+    assert view["status"]["message"]["parts"][0]["text"] == "작업 접수됨"
+
+    async def fake_chat(user, history, text, **kw):
+        # 실행 중에는 AI 대기 단계가 기록돼 있어야 한다
+        mid = a2a.get_task(task["id"])
+        assert mid["status_message"] == "AI 응답 대기 중"
+        assert mid["stage_started_at"] and mid["stage_ai_waiting_at"]
+        assert mid["stage_ai_waiting_at"] >= mid["stage_started_at"]
+        class R:
+            reply = "ok"
+        return R()
+    monkeypatch.setattr("app.agent.chat", fake_chat)
+    monkeypatch.setattr("app.users.get", lambda name: object())
+    asyncio.run(a2a.run_task(task["id"]))
+    done = a2a.task_view(a2a.get_task(task["id"]))
+    assert done["status"]["state"] == "completed"
+    assert done["metadata"]["status_message"] == "완료"
+    ts = done["metadata"]["stage_timestamps"]
+    assert ts["started_at"] and ts["ai_waiting_at"] and ts["finished_at"]
+    assert ts["finished_at"] >= ts["ai_waiting_at"]
