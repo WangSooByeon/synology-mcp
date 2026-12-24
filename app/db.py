@@ -129,6 +129,9 @@ def _migrate(c: sqlite3.Connection) -> None:
     for col in ("stage_started_at", "stage_ai_waiting_at", "stage_finished_at"):
         if cols and col not in cols:
             c.execute(f"ALTER TABLE a2a_tasks ADD COLUMN {col} REAL")
+    tcols = {r[1] for r in c.execute("PRAGMA table_info(a2a_tokens)")}
+    if tcols and "last_used_at" not in tcols:
+        c.execute("ALTER TABLE a2a_tokens ADD COLUMN last_used_at REAL")
 
 
 def conn() -> sqlite3.Connection:

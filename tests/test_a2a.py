@@ -273,3 +273,16 @@ def test_status_message_and_stage_timestamps(setting, data_dir, monkeypatch):
     ts = done["metadata"]["stage_timestamps"]
     assert ts["started_at"] and ts["ai_waiting_at"] and ts["finished_at"]
     assert ts["finished_at"] >= ts["ai_waiting_at"]
+
+
+def test_last_used_at_and_rate_limit(setting, data_dir, monkeypatch):
+    rec, plain = a2a.issue_token("t1", "muse")
+    assert rec["last_used_at"] is None
+    assert a2a.verify_token(plain) is not None
+    listed = [t for t in a2a.list_tokens() if t["id"] == rec["id"]][0]
+    assert listed["last_used_at"] is not None
+    # 분당 10회 초과 시 rate_limited
+    for _ in range(a2a.RATE_LIMIT_PER_MINUTE):
+        a2a.create_task("a2a:muse", "x")
+    assert a2a.rate_limited("a2a:muse") is True
+    assert a2a.rate_limited("a2a:other") is False

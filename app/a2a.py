@@ -84,6 +84,9 @@ def _ensure_table() -> None:
         )
         """
     )
+    tcols = {r[1] for r in c.execute("PRAGMA table_info(a2a_tokens)")}
+    if "last_used_at" not in tcols:
+        c.execute("ALTER TABLE a2a_tokens ADD COLUMN last_used_at REAL")
 
 
 # ---- A2A 전용 토큰 -------------------------------------------------------------
@@ -174,6 +177,20 @@ def verify_token(plain: str) -> dict | None:
     with db.write_tx() as c:
         c.execute("UPDATE a2a_tokens SET last_used_at=? WHERE id=?", (now, rec["id"]))
     return _public_token(rec)
+
+
+RATE_LIMIT_PER_MINUTE = 10
+
+
+def rate_limited(agent_key: str, now: float | None = None) -> bool:
+    """에이전트별 분당 작업 생성 상한 (무료 AI 한도 보호)."""
+    _ensure_table()
+    now = time.time() if now is None else now
+    row = db.conn().execute(
+        "SELECT COUNT(*) AS n FROM a2a_tasks WHERE requester=? AND created>?",
+        (agent_key, now - 60),
+    ).fetchone()
+    return bool(row and row["n"] >= RATE_LIMIT_PER_MINUTE)
 
 
 def create_task(requester: str, text: str, assignee: str = "nas-ai",
@@ -448,6 +465,8 @@ async def a2a_route(request: Request) -> JSONResponse:
         text = _extract_text(params).strip()
         if not text:
             return _rpc_error(rid, -32602, "message text is required")
+        if rate_limited(requester):
+            return _rpc_error(rid, -32003, "rate limit exceeded", status=429)
         task = create_task(requester, text, str(params.get("assignee") or "nas-ai"),
                            token=token_rec)
         _spawn(task["id"])
