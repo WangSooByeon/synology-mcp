@@ -55,14 +55,21 @@ def _ensure_table() -> None:
             updated REAL NOT NULL,
             token_id TEXT NOT NULL DEFAULT '',
             token_name TEXT NOT NULL DEFAULT '',
-            agent TEXT NOT NULL DEFAULT ''
+            agent TEXT NOT NULL DEFAULT '',
+            status_message TEXT NOT NULL DEFAULT '',
+            stage_started_at REAL,
+            stage_ai_waiting_at REAL,
+            stage_finished_at REAL
         )
         """
     )
     cols = {r[1] for r in c.execute("PRAGMA table_info(a2a_tasks)")}
-    for col in ("token_id", "token_name", "agent"):
+    for col in ("token_id", "token_name", "agent", "status_message"):
         if col not in cols:
             c.execute(f"ALTER TABLE a2a_tasks ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
+    for col in ("stage_started_at", "stage_ai_waiting_at", "stage_finished_at"):
+        if col not in cols:
+            c.execute(f"ALTER TABLE a2a_tasks ADD COLUMN {col} REAL")
     c.execute(
         """
         CREATE TABLE IF NOT EXISTS a2a_tokens (
@@ -177,7 +184,8 @@ def create_task(requester: str, text: str, assignee: str = "nas-ai",
     with db.write_tx() as c:
         c.execute(
             "INSERT INTO a2a_tasks(id, requester, assignee, state, input, created, updated,"
-            " token_id, token_name, agent) VALUES (?,?,?,'submitted',?,?,?,?,?,?)",
+            " token_id, token_name, agent, status_message)"
+            " VALUES (?,?,?,'submitted',?,?,?,?,?,?,'작업 접수됨')",
             (tid, requester, assignee or "nas-ai", text[:_MAX_TEXT], now, now,
              (token or {}).get("id", ""), (token or {}).get("name", ""),
              (token or {}).get("agent", "")),
@@ -191,17 +199,62 @@ def get_task(tid: str) -> dict | None:
     return dict(row) if row else None
 
 
+_STAGE_MESSAGES = {
+    "submitted": "작업 접수됨",
+    "working": "실행 시작",
+    "completed": "완료",
+    "failed": "실패",
+    "canceled": "취소됨",
+    "input-required": "입력 대기 중",
+}
+_STAGE_COLS = {"working": "stage_started_at",
+               "completed": "stage_finished_at",
+               "failed": "stage_finished_at",
+               "canceled": "stage_finished_at"}
+
+
 def _transition(tid: str, from_states: tuple[str, ...], state: str,
-                result: str = "", error: str = "") -> bool:
-    """조건부 상태 전이. 이미 다른 상태면 False (취소/완료 경합 방지)."""
+                result: str = "", error: str = "",
+                status_message: str = "") -> bool:
+    """조건부 상태 전이. 이미 다른 상태면 False (취소/완료 경합 방지).
+
+    단계 메시지(status_message)와 단계 타임스탬프도 함께 기록한다.
+    """
+    _ensure_table()
     marks = ",".join("?" for _ in from_states)
+    now = time.time()
+    msg = status_message or _STAGE_MESSAGES.get(state, state)
+    col = _STAGE_COLS.get(state)
+    extra = f", {col}=?" if col else ""
+    params: list = [state, result[:_MAX_TEXT], error[:2000], msg, now]
+    if col:
+        params.append(now)
+    params += [tid, *from_states]
     with db.write_tx() as c:
         cur = c.execute(
-            f"UPDATE a2a_tasks SET state=?, result=?, error=?, updated=?"
-            f" WHERE id=? AND state IN ({marks})",
-            (state, result[:_MAX_TEXT], error[:2000], time.time(), tid, *from_states),
+            f"UPDATE a2a_tasks SET state=?, result=?, error=?, status_message=?, updated=?"
+            f"{extra} WHERE id=? AND state IN ({marks})",
+            params,
         )
         return cur.rowcount > 0
+
+
+def _set_status_message(tid: str, message: str, stage_col: str = "") -> None:
+    """실행 중 단계 메시지 갱신 (예: AI 응답 대기). 종료된 작업은 건드리지 않는다."""
+    _ensure_table()
+    now = time.time()
+    extra = f", {stage_col}=?" if stage_col in (
+        "stage_started_at", "stage_ai_waiting_at", "stage_finished_at") else ""
+    params: list = [message[:500], now]
+    if extra:
+        params.append(now)
+    params.append(tid)
+    with db.write_tx() as c:
+        c.execute(
+            f"UPDATE a2a_tasks SET status_message=?, updated=?{extra}"
+            " WHERE id=? AND state='working'",
+            params,
+        )
 
 
 def cancel_task(tid: str) -> tuple[dict | None, bool]:
@@ -253,6 +306,7 @@ async def run_task(tid: str) -> None:
             _transition(tid, ("working",), "failed", error="unknown requester")
             db.audit(task["requester"], "a2a_task", ok=False, detail=_audit_detail(task))
             return
+        _set_status_message(tid, "AI 응답 대기 중", "stage_ai_waiting_at")
         try:
             from . import agent
 
@@ -278,14 +332,24 @@ def _spawn(tid: str) -> None:
 
 def task_view(task: dict) -> dict:
     """A2A Task 모양으로 변환."""
+    status_message = task.get("status_message") or _STAGE_MESSAGES.get(task["state"], "")
     view: dict = {
         "id": task["id"],
         "kind": "task",
         "status": {"state": task["state"]},
         "metadata": {"requester": task["requester"], "assignee": task["assignee"],
                      "created": task["created"], "updated": task["updated"],
-                     "token_name": task.get("token_name", ""), "agent": task.get("agent", "")},
+                     "token_name": task.get("token_name", ""), "agent": task.get("agent", ""),
+                     "status_message": status_message,
+                     "stage_timestamps": {
+                         "started_at": task.get("stage_started_at"),
+                         "ai_waiting_at": task.get("stage_ai_waiting_at"),
+                         "finished_at": task.get("stage_finished_at"),
+                     }},
     }
+    if status_message:
+        view["status"]["message"] = {"kind": "message", "role": "agent",
+                                      "parts": [{"kind": "text", "text": status_message}]}
     if task.get("result"):
         view["artifacts"] = [{"artifactId": f"{task['id']}-result", "name": "result",
                               "parts": [{"kind": "text", "text": task["result"]}]}]
