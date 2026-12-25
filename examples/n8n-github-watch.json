@@ -1,0 +1,256 @@
+{
+  "name": "GitHub PR·댓글 감시 (텔레그램 알림)",
+  "nodes": [
+    {
+      "id": "ghw-schedule",
+      "name": "20분마다 확인",
+      "notes": "15~30분 사이를 권장합니다. 워크플로우를 활성화해야 자동 실행되고 기준 ID가 저장됩니다.",
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 20
+            }
+          ]
+        }
+      },
+      "position": [
+        240,
+        300
+      ],
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2
+    },
+    {
+      "id": "ghw-repos",
+      "name": "감시 대상 저장소",
+      "notes": "맨 위 REPOS 목록에 '소유자/저장소'를 한 줄씩 적으세요.",
+      "parameters": {
+        "jsCode": "// ▼▼ 여기만 고치세요: '소유자/저장소' 를 한 줄에 하나씩 적습니다. ▼▼\nconst REPOS = [\n  'YOUR-GITHUB-ID/synology-mcp',\n  // 'YOUR-GITHUB-ID/family-ai',\n];\n// ▲▲ 여기까지 ▲▲\n\nconst KINDS = [\n  { kind: 'pull', path: 'pulls', state: 'all' },\n  { kind: 'issue_comment', path: 'issues/comments', state: '' },\n  { kind: 'review_comment', path: 'pulls/comments', state: '' },\n];\n\nconst repos = [...new Map(REPOS.map((r) => [r.trim().toLowerCase(), r.trim()])).values()];\nif (!repos.length) throw new Error('REPOS 에 저장소를 하나 이상 적으세요.');\nfor (const repo of repos) {\n  if (!/^[A-Za-z0-9-]+\\/[A-Za-z0-9._-]+$/.test(repo)) {\n    throw new Error(`저장소 이름 형식이 잘못됐습니다: ${repo} (예: 소유자/저장소)`);\n  }\n  if (/^YOUR-GITHUB-ID\\//i.test(repo)) {\n    throw new Error('REPOS 의 YOUR-GITHUB-ID 를 본인 GitHub 아이디로 바꾸세요.');\n  }\n}\n\nconst store = $getWorkflowStaticData('global');\nstore.lastIds = store.lastIds || {};\nstore.failures = store.failures || {};\n\nconst streams = [];\nfor (const repo of repos) {\n  for (const { kind, path, state } of KINDS) {\n    const key = `${repo.toLowerCase()}|${kind}`;\n    streams.push({\n      key, repo, kind, state,\n      url: `https://api.github.com/repos/${repo}/${path}`,\n      // null = 아직 기준선이 없음(첫 실행이거나 새로 추가한 저장소)\n      lastId: store.lastIds[key] ?? null,\n    });\n  }\n}\n\n// 목록에서 뺀 저장소의 기준은 지웁니다. 나중에 다시 넣으면 기준선부터 새로 시작합니다.\nconst active = new Set(streams.map((s) => s.key));\nfor (const box of [store.lastIds, store.failures]) {\n  for (const key of Object.keys(box)) if (!active.has(key)) delete box[key];\n}\n\nreturn streams.map((json) => ({ json }));"
+      },
+      "position": [
+        460,
+        300
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": null,
+          "name": "GitHub 토큰 (Header Auth: Authorization = Bearer <토큰>)"
+        }
+      },
+      "id": "ghw-fetch",
+      "name": "GitHub PR·댓글 조회",
+      "notes": "Header Auth 자격증명을 연결하세요. 한 저장소의 조회가 실패해도 나머지는 계속됩니다.",
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "method": "GET",
+        "url": "={{ $json.url }}",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "sort",
+              "value": "created"
+            },
+            {
+              "name": "direction",
+              "value": "desc"
+            },
+            {
+              "name": "per_page",
+              "value": "100"
+            },
+            {
+              "name": "state",
+              "value": "={{ $json.state }}"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/vnd.github+json"
+            },
+            {
+              "name": "X-GitHub-Api-Version",
+              "value": "2022-11-28"
+            },
+            {
+              "name": "User-Agent",
+              "value": "n8n-github-watch"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000,
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 500
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "responseFormat": "json"
+            }
+          },
+          "pagination": {
+            "pagination": {
+              "paginationMode": "updateAParameterInEachRequest",
+              "parameters": {
+                "parameters": [
+                  {
+                    "type": "qs",
+                    "name": "page",
+                    "value": "={{ $pageCount + 1 }}"
+                  }
+                ]
+              },
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ !Array.isArray($response.body) || $response.body.length < 100 || $json.lastId === null || $response.body.some((row) => (row.number ?? row.id) <= $json.lastId) }}",
+              "limitPagesFetched": true,
+              "maxRequests": 10
+            }
+          }
+        }
+      },
+      "position": [
+        680,
+        300
+      ],
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2
+    },
+    {
+      "id": "ghw-filter",
+      "name": "신규만 골라내기",
+      "notes": "첫 실행(또는 새로 추가한 저장소)은 기준선만 저장하고 알리지 않습니다.",
+      "parameters": {
+        "jsCode": "// 종류별 기준 ID보다 큰 글만 골라 텔레그램 메시지로 만듭니다.\n// 새 글의 기준 ID는 여기서 올리지 않고, 전송에 성공한 뒤 '기준 ID 저장' 노드가 올립니다.\nconst MAX_MESSAGES = 20; // 한 번에 보낼 최대 개수. 나머지는 다음 실행 때 이어서 보냅니다.\nconst MAX_TITLE = 200;\nconst MAX_BODY = 500;\nconst PER_PAGE = 100;\nconst FAILURES_BEFORE_NOTICE = 3;\nconst LABEL = { pull: '새 PR', issue_comment: 'PR 댓글', review_comment: '코드 줄 댓글' };\n\nconst store = $getWorkflowStaticData('global');\nstore.lastIds = store.lastIds || {};\nstore.failures = store.failures || {};\n\n// 댓글은 누구나 쓸 수 있는 글이므로 제어문자를 빼고, 길이를 자르고, HTML 기호와 @멘션을 무력화합니다.\nconst clean = (value, max) => {\n  const text = String(value ?? '')\n    .replace(/\\r\\n?/g, '\\n')\n    .replace(/[\\u0000-\\u0009\\u000b-\\u001f\\u007f-\\u009f\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2069\\ufeff]/g, ' ')\n    .replace(/\\n{3,}/g, '\\n\\n')\n    .trim();\n  const chars = Array.from(text);\n  const cut = chars.length > max ? chars.slice(0, max).join('') + '…' : text;\n  return cut\n    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\"/g, '&quot;')\n    .replace(/@/g, '@\\u2060');\n};\n\nconst idOf = (stream, row) => Number(stream.kind === 'pull' ? row.number : row.id);\nconst wanted = (stream, row) =>\n  // 이 API는 일반 이슈의 댓글도 함께 돌려주므로 PR 댓글만 남깁니다.\n  stream.kind !== 'issue_comment' || /\\/pull\\/\\d+/.test(String(row.html_url));\n\nconst format = (stream, row) => {\n  const number = row.number ?? (String(row.html_url).match(/\\/pull\\/(\\d+)/) || [])[1] ?? '?';\n  const lines = [`🔔 <b>${LABEL[stream.kind]}</b> · ${clean(stream.repo, 150)} #${clean(number, 20)}`];\n  if (stream.kind === 'pull') lines.push(`<b>${clean(row.title, MAX_TITLE)}</b>`);\n  if (stream.kind === 'review_comment') lines.push(`파일: ${clean(row.path, MAX_TITLE)}`);\n  lines.push(`작성자: ${clean(row.user?.login ?? '(알 수 없음)', 60)}`);\n  const body = clean(row.body, MAX_BODY);\n  if (body) lines.push('', body);\n  const url = String(row.html_url ?? '');\n  if (/^https:\\/\\/github\\.com\\/[^\\s\"<>]+$/.test(url)) {\n    lines.push('', `<a href=\"${url.replace(/&/g, '&amp;')}\">GitHub에서 보기</a>`);\n  }\n  return lines.join('\\n');\n};\n\n// 응답을 어느 조회에서 왔는지(pairedItem)로 묶습니다. 페이지가 여러 개면 응답도 여러 개입니다.\nconst streams = $('감시 대상 저장소').all().map((item) => ({ ...item.json, pages: [], failed: false }));\nfor (const item of $input.all()) {\n  const paired = Array.isArray(item.pairedItem) ? item.pairedItem[0] : item.pairedItem;\n  const stream = streams[typeof paired === 'object' && paired ? paired.item : paired];\n  if (!stream) throw new Error('응답이 어느 저장소 것인지 알 수 없습니다. 노드 연결을 확인하세요.');\n  if (item.json.error || !Array.isArray(item.json.body)) stream.failed = true;\n  else stream.pages.push(item.json.body);\n}\n\nconst queues = [];\nconst notices = [];\nconst failing = [];\nfor (const stream of streams) {\n  const { key } = stream;\n  // 한 페이지라도 실패하면 그 종류만 건너뛰고 기준 ID를 그대로 둡니다. 다음 실행 때 다시 조회합니다.\n  if (stream.failed || !stream.pages.length) {\n    const failure = store.failures[key] || { count: 0, notified: false };\n    failure.count += 1;\n    store.failures[key] = failure;\n    if (failure.count >= FAILURES_BEFORE_NOTICE && !failure.notified) failing.push(stream);\n    continue;\n  }\n  delete store.failures[key];\n\n  // 조회 도중 새 글이 끼어들면 같은 글이 두 페이지에 나올 수 있어 ID로 중복을 없앱니다.\n  const rows = new Map();\n  for (const row of stream.pages.flat()) {\n    const id = idOf(stream, row);\n    if (Number.isFinite(id)) rows.set(id, row);\n  }\n  const ids = [...rows.keys()].sort((a, b) => a - b);\n  const newest = ids.length ? ids[ids.length - 1] : 0;\n\n  if (stream.lastId === null) {\n    store.lastIds[key] = newest; // 첫 실행: 기준선만 저장하고 알리지 않습니다.\n    continue;\n  }\n\n  const lastPage = stream.pages[stream.pages.length - 1];\n  const truncated = lastPage.length >= PER_PAGE && ids[0] > stream.lastId;\n  const fresh = ids.filter((id) => id > stream.lastId && wanted(stream, rows.get(id)));\n  if (!fresh.length) {\n    store.lastIds[key] = Math.max(stream.lastId, newest);\n    continue;\n  }\n  if (truncated) {\n    notices.push({\n      json: { text: `⚠️ ${clean(stream.repo, 150)} 의 ${LABEL[stream.kind]}이(가) 너무 많아 오래된 일부는 알리지 못했습니다. GitHub에서 확인하세요.` },\n    });\n  }\n  queues.push(fresh.map((id) => ({\n    json: { key, id, text: format(stream, rows.get(id)) },\n  })));\n}\n\nif (failing.length) {\n  const names = failing.map((s) => `- ${clean(s.repo, 150)} (${LABEL[s.kind]})`);\n  const shown = names.slice(0, 15);\n  if (names.length > shown.length) shown.push(`- 그 밖에 ${names.length - shown.length}건`);\n  notices.push({\n    json: {\n      failureKeys: failing.map((s) => s.key),\n      text: ['⚠️ GitHub 조회가 계속 실패하고 있습니다. 저장소 이름과 토큰을 확인하세요.', ...shown].join('\\n'),\n    },\n  });\n}\n\n// 저장소·종류별로 오래된 글부터 하나씩 번갈아 담아, 한 곳이 붐벼도 다른 곳이 밀리지 않게 합니다.\nconst messages = [];\nfor (let i = 0; messages.length < MAX_MESSAGES && queues.some((q) => i < q.length); i++) {\n  for (const queue of queues) {\n    if (i < queue.length && messages.length < MAX_MESSAGES) messages.push(queue[i]);\n  }\n}\n// 보낼 것이 없으면 빈 목록을 돌려주며, 뒤 노드는 실행되지 않고 정상 종료됩니다.\nreturn [...notices, ...messages];"
+      },
+      "position": [
+        900,
+        300
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "credentials": {
+        "telegramApi": {
+          "id": null,
+          "name": "텔레그램 봇"
+        }
+      },
+      "id": "ghw-telegram",
+      "name": "텔레그램 알림",
+      "notes": "텔레그램 자격증명을 연결하고 Chat ID를 바꾸세요. Retry On Fail은 켜지 마세요(중복 전송 위험).",
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "YOUR-CHAT-ID",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "disable_web_page_preview": true,
+          "parse_mode": "HTML"
+        }
+      },
+      "position": [
+        1120,
+        300
+      ],
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2
+    },
+    {
+      "id": "ghw-commit",
+      "name": "기준 ID 저장",
+      "notes": "전송에 성공한 글까지만 기준 ID를 올립니다.",
+      "parameters": {
+        "jsCode": "// 전송에 성공한 글까지만 기준 ID를 올립니다. 실패한 글은 다음 실행 때 다시 보냅니다.\nconst store = $getWorkflowStaticData('global');\nstore.lastIds = store.lastIds || {};\nstore.failures = store.failures || {};\n\nconst sent = $('신규만 골라내기').all().map((item) => item.json);\nconst ok = new Set();\n$input.all().forEach((item, index) => {\n  const paired = Array.isArray(item.pairedItem) ? item.pairedItem[0] : item.pairedItem;\n  const source = (typeof paired === 'object' && paired ? paired.item : paired) ?? index;\n  if (!item.json.error) ok.add(source);\n});\n\nconst blocked = new Set();\nlet failed = 0;\nsent.forEach((message, index) => {\n  if (!ok.has(index)) {\n    failed += 1;\n    if (message.key) blocked.add(message.key);\n    return;\n  }\n  if (message.key && !blocked.has(message.key)) {\n    store.lastIds[message.key] = Math.max(store.lastIds[message.key] ?? 0, message.id);\n  }\n  for (const key of message.failureKeys || []) {\n    if (store.failures[key]) store.failures[key].notified = true;\n  }\n});\n\nreturn [{ json: { sent: sent.length - failed, failed } }];"
+      },
+      "position": [
+        1340,
+        300
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    }
+  ],
+  "connections": {
+    "20분마다 확인": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "감시 대상 저장소",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "감시 대상 저장소": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "GitHub PR·댓글 조회",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "GitHub PR·댓글 조회": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "신규만 골라내기",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "신규만 골라내기": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "텔레그램 알림",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "텔레그램 알림": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "기준 ID 저장",
+            "type": "main"
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}
