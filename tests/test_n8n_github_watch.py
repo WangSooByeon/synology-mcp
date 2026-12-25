@@ -23,12 +23,14 @@ A, B = "me/alpha", "me/beta"
 needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="node 없음")
 
 # n8n Code 노드가 주는 $input, $(), $getWorkflowStaticData 만 흉내 냅니다.
+# 실제 n8n처럼 $input 항목의 pairedItem은 자기 순번으로 바뀌고, 원래 짝은 itemMatching()으로만 알 수 있습니다.
 HARNESS = """
 const { code, store, input, nodes } = JSON.parse(require('fs').readFileSync(0, 'utf8'));
-const wrap = (items) => ({ all: () => items });
+const own = input.map((item, i) => ({ ...item, pairedItem: { item: i } }));
+const node = (items) => ({ all: () => items, itemMatching: (i) => items[input[i].pairedItem.item] });
 try {
   const run = new Function('$input', '$', '$getWorkflowStaticData', code);
-  const items = run(wrap(input), (name) => wrap(nodes[name]), () => store);
+  const items = run({ all: () => own }, (name) => node(nodes[name]), () => store);
   process.stdout.write(JSON.stringify({ items, store }));
 } catch (e) {
   process.stdout.write(JSON.stringify({ error: e.message }));
@@ -174,6 +176,7 @@ def test_fetch_failure_keeps_baseline_and_other_repos_continue():
     messages, store = _run(store, pages, repos=(A, B))
     assert [m["key"] for m in messages] == [f"{B}|pull"]
     assert store["lastIds"][f"{A}|pull"] == 1
+    assert messages[0]["text"].count(B) == 1  # 페이지 수가 달라도 저장소 짝이 어긋나지 않음
     messages, store = _run(store, {(A, "pull"): [[_pr(5), _pr(1)]]}, repos=(A, B))
     assert [m["id"] for m in messages] == [5]
     assert store["failures"] == {}
