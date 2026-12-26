@@ -12,6 +12,6 @@ youtube-transcript-api==1.2.6
 pillow==13.0.0
 pillow-heif==1.9.0
 markdown-it-py==4.4.0
-anthropic==2.23.0
+anthropic==2.25.0
 cryptography==51.0.1
 pypdf==7.4.2
