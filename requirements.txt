@@ -2,7 +2,7 @@
 # 올릴 때는 Dependabot PR이나 직접 수정으로 한 번에 하나씩 올리고, 자동 검사가 통과하는지 보세요.
 # (2026-12-20 CI에서 설치·통과한 버전)
 mcp==2.3.0
-playwright==1.65.3
+playwright==1.66.1
 httpx==0.29.0
 trafilatura==2.4.0
 beautifulsoup4==4.15.0
