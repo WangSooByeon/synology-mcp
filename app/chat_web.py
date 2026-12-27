@@ -464,8 +464,7 @@ APP_JS = r"""(function () {
   function setBusy(v) {
     busy = v;
     sendBtn.disabled = v;
-    input.disabled = v;
-    if (!v) input.focus();
+    // 입력창을 비활성화하면 폰 자판이 사라지므로 그대로 둔다 (다음 질문 미리 입력 가능)
   }
 
   function loadHistory() {
