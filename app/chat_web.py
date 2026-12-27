@@ -422,6 +422,7 @@ APP_JS = r"""(function () {
   var form = $('chat-form');
   var input = $('input');
   var sendBtn = $('send-btn');
+  sendBtn.addEventListener('mousedown', function (e) { e.preventDefault(); });
   var busy = false;
   var QUICK = ['도움말', '오늘 날씨 어때?', '최신 뉴스 찾아줘', '내가 저장한 기억 찾아줘', '오늘 할 일 도와줘'];
 
@@ -504,6 +505,7 @@ APP_JS = r"""(function () {
     input.value = '';
     input.style.height = 'auto';
     setBusy(true);
+    input.focus();
     var typing = addTyping();
     fetch('/api/chat/message', {
       method: 'POST', credentials: 'same-origin',
