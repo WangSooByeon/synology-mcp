@@ -2,7 +2,7 @@ from starlette.applications import Starlette
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
-from app import admin, agent, chat_web, server, users
+from app import admin, agent, chat_web, notify, server, users
 
 OWNER_LOGIN = {"username": "admin", "password": "pw-1234"}
 MOM_LOGIN = {"username": "엄마", "password": "haha1234"}
@@ -20,6 +20,9 @@ def _client() -> TestClient:
         Route("/api/chat/me", chat_web.api_me),
         Route("/api/chat/logout", chat_web.api_logout, methods=["POST"]),
         Route("/api/chat/history", chat_web.api_history),
+        Route("/api/chat/alerts-count", chat_web.api_alerts_count),
+        Route("/api/chat/alerts", chat_web.api_alerts),
+        Route("/api/chat/alerts/read", chat_web.api_alerts_read, methods=["POST"]),
         Route("/api/chat/message", chat_web.api_message, methods=["POST", "DELETE"]),
     ])
     return TestClient(app, base_url="http://localhost")
@@ -360,6 +363,35 @@ def test_chat_dark_ui_layout(data_dir, setting):
     css = c.get("/chat/style.css").text
     assert "--bg:#111114" in css and ".tabbar" in css
     js = c.get("/chat/app.js").text
-    assert "새 알림 있어?" in js and "오늘 일정 알려줘" in js and "내 메모 보여줘" in js
+    assert "오늘 일정 알려줘" in js and "내 메모 보여줘" in js
+    # 알림: 접힌 상태 숫자 배지 + 벨 클릭 시 목록 패널 토글
+    assert 'id="alerts-badge"' in page and 'id="alerts-panel"' in page
+    assert ".alerts-badge" in css and ".alerts-panel" in css
+    assert "/api/chat/alerts-count" in js and "/api/chat/alerts/read" in js and "99+" in js
     m = c.get("/chat/manifest.json").json()
     assert m["background_color"] == "#111114" and m["theme_color"] == "#111114"
+
+
+def test_chat_alerts_badge_and_panel_api(data_dir, setting):
+    _setup(setting, data_dir)
+    c = _client()
+    # 미로그인 401
+    assert c.get("/api/chat/alerts-count").status_code == 401
+    assert c.get("/api/chat/alerts").status_code == 401
+    assert c.post("/api/chat/alerts/read").status_code == 401
+    assert c.post("/api/chat/login", json=OWNER_LOGIN).status_code == 200
+    assert c.get("/api/chat/alerts-count").json() == {"ok": True, "unread": 0}
+    notify.inbox_add(users.OWNER, "첫 알림", "본문 하나")
+    notify.inbox_add(users.OWNER, "둘째 알림", "본문 둘")
+    notify.inbox_add("엄마", "남의 알림", "보이면 안 됨")
+    assert c.get("/api/chat/alerts-count").json()["unread"] == 2
+    j = c.get("/api/chat/alerts").json()
+    assert j["ok"] and j["unread"] == 2
+    titles = [a["title"] for a in j["alerts"]]
+    assert titles == ["둘째 알림", "첫 알림"]  # 최신순, 남의 알림 제외
+    assert all(a["time"] and not a["read"] for a in j["alerts"])
+    # 목록 조회만으로는 읽음 처리 안 됨, read 호출 후 배지 0
+    assert c.get("/api/chat/alerts-count").json()["unread"] == 2
+    assert c.post("/api/chat/alerts/read").json() == {"ok": True, "unread": 0}
+    assert c.get("/api/chat/alerts-count").json()["unread"] == 0
+    assert all(a["read"] for a in c.get("/api/chat/alerts").json()["alerts"])

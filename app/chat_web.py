@@ -10,6 +10,9 @@
 - GET  /api/chat/history    : 내 최근 대화
 - POST /api/chat/message    : {"message": "..."} (또는 {"reset": true}) → agent.chat(내 권한으로)
 - DELETE /api/chat/message  : 내 대화 기록 초기화
+- GET  /api/chat/alerts-count : 내 안 읽은 알림 개수 (벨 배지용)
+- GET  /api/chat/alerts     : 내 알림 목록 (제목·시간·본문 요약)
+- POST /api/chat/alerts/read : 내 알림 모두 읽음 처리
 
 인증은 /notes 와 같은 계정 체계(app/users.py)를 쓴다: 주인(OWNER_ID/OWNER_PASSWORD) 또는
 가족 계정(아이디/비밀번호), 접속 토큰, ADMIN_API_TOKEN(주인으로 로그인).
@@ -34,7 +37,7 @@ from typing import Any
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, Response
 
-from . import admin, agent, db, users
+from . import admin, agent, db, notify, users
 from .config import settings
 from .ratelimit import LoginLimiter, client_ip
 
@@ -278,6 +281,19 @@ details.token-login button{padding:12px;border:0;border-radius:12px;background:v
 .ghost.icon{padding:9px 11px;display:inline-flex;align-items:center}
 .ghost svg{width:19px;height:19px}
 .ghost.today{background:#2a2118;color:#f5d9a8}
+#alerts-btn{position:relative}
+.alerts-badge{position:absolute;top:-6px;right:-6px;min-width:20px;height:20px;padding:0 5px;border-radius:999px;background:#dc2626;color:#fff;font-size:12px;font-weight:800;line-height:20px;text-align:center}
+.alerts-badge[hidden]{display:none!important}
+.alerts-panel[hidden]{display:none!important}
+.alerts-panel{max-width:760px;margin:0 auto;width:calc(100% - 20px);max-height:55dvh;overflow-y:auto;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:6px 14px}
+.alert-item{padding:10px 0;border-bottom:1px solid var(--line)}
+.alert-item:last-child{border-bottom:0}
+.alert-item.unread .alert-title{font-weight:800}
+.alert-head{display:flex;justify-content:space-between;gap:10px;align-items:baseline}
+.alert-title{font-size:15px;word-break:break-word}
+.alert-time{font-size:12px;color:var(--muted);white-space:nowrap}
+.alert-body{font-size:13.5px;color:var(--muted);margin-top:2px;word-break:break-word;white-space:pre-wrap}
+.alerts-empty{padding:16px 0;text-align:center;color:var(--muted);font-size:14px}
 .banner[hidden]{display:none!important}
 .banner{background:var(--panel);border-bottom:1px solid var(--line);padding:6px 10px;font-size:13px;display:flex;gap:10px;align-items:center;justify-content:space-between}
 .banner button{border:0;background:#1d4ed8;color:#fff;border-radius:11px;padding:9px 12px;font-weight:800;font-size:15px;white-space:nowrap}
@@ -508,7 +524,7 @@ APP_JS = r"""(function () {
     }).catch(function () {
       typing.remove();
       addError('인터넷 연결이 끊긴 것 같아요. 다시 보내 주세요.');
-    }).then(function () { setBusy(false); });
+    }).then(function () { setBusy(false); refreshAlertsCount(); });
   }
 
   form.addEventListener('submit', function (e) { e.preventDefault(); send(input.value); });
@@ -532,8 +548,52 @@ APP_JS = r"""(function () {
 
   var helpBtn = $('help-btn');
   if (helpBtn) helpBtn.addEventListener('click', function () { send('도움말'); });
+  /* ---- 알림: 접힌 상태에선 숫자 배지만, 벨을 누르면 목록 패널 토글 ---- */
   var alertsBtn = $('alerts-btn');
-  if (alertsBtn) alertsBtn.addEventListener('click', function () { send('새 알림 있어?'); });
+  var alertsBadge = $('alerts-badge');
+  var alertsPanel = $('alerts-panel');
+  function setAlertsBadge(n) {
+    if (!alertsBadge) return;
+    n = Number(n) || 0;
+    alertsBadge.hidden = n <= 0;
+    alertsBadge.textContent = n > 99 ? '99+' : String(n);
+  }
+  function refreshAlertsCount() {
+    return fetch('/api/chat/alerts-count', { credentials: 'same-origin' })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (j) { if (j && j.ok) setAlertsBadge(j.unread); })
+      .catch(function () {});
+  }
+  function renderAlerts(alerts) {
+    if (!alertsPanel) return;
+    if (!alerts || !alerts.length) {
+      alertsPanel.innerHTML = '<div class="alerts-empty">알림이 없어요.</div>';
+      return;
+    }
+    alertsPanel.innerHTML = alerts.map(function (a) {
+      return '<div class="alert-item' + (a.read ? '' : ' unread') + '">'
+        + '<div class="alert-head"><span class="alert-title">' + esc(a.title) + '</span>'
+        + '<span class="alert-time">' + esc(a.time) + '</span></div>'
+        + (a.body ? '<div class="alert-body">' + esc(a.body) + '</div>' : '')
+        + '</div>';
+    }).join('');
+  }
+  if (alertsBtn && alertsPanel) alertsBtn.addEventListener('click', function () {
+    if (!alertsPanel.hidden) { alertsPanel.hidden = true; return; }
+    alertsPanel.hidden = false;
+    alertsPanel.innerHTML = '<div class="alerts-empty">알림을 불러오는 중…</div>';
+    fetch('/api/chat/alerts', { credentials: 'same-origin' })
+      .then(function (r) { if (r.status === 401) { location.reload(); return null; } return r.json(); })
+      .then(function (j) {
+        if (!j || !j.ok) { alertsPanel.innerHTML = '<div class="alerts-empty">알림을 불러오지 못했어요.</div>'; return; }
+        renderAlerts(j.alerts);
+        // 펼쳤으니 읽음 처리하고 배지는 0으로
+        fetch('/api/chat/alerts/read', { method: 'POST', credentials: 'same-origin' })
+          .then(function () { setAlertsBadge(0); })
+          .catch(function () {});
+      })
+      .catch(function () { alertsPanel.innerHTML = '<div class="alerts-empty">알림을 불러오지 못했어요.</div>'; });
+  });
   var todayBtn = $('today-btn');
   if (todayBtn) todayBtn.addEventListener('click', function () { send('오늘 날씨랑 일정 알려줘'); });
   var tabChat = $('tab-chat');
@@ -606,6 +666,7 @@ APP_JS = r"""(function () {
   }
 
   loadHistory();
+  refreshAlertsCount();
 })();
 """
 
@@ -737,13 +798,15 @@ def _app_html(u: users.User) -> str:
         '<span class="who"><span class="dot-on"></span>' + who + '</span></div>'
         '<div class="top-actions">'
         '<button id="reset-btn" class="ghost" type="button">새 대화</button>'
-        '<button id="alerts-btn" class="ghost icon" type="button" aria-label="새 알림">' + _ICON_BELL + '</button>'
+        '<button id="alerts-btn" class="ghost icon" type="button" aria-label="알림 목록">' + _ICON_BELL
+        + '<span id="alerts-badge" class="alerts-badge" hidden></span></button>'
         '<button id="today-btn" class="ghost today" type="button">오늘</button>'
         '</div></header>'
         '<div id="install-banner" class="banner" hidden>'
         '<span>📲 홈 화면에 추가하면 앱처럼 바로 열려요.</span>'
         '<span><button id="banner-install" type="button">추가</button> '
         '<button id="banner-close" class="close" type="button" aria-label="닫기">×</button></span></div>'
+        '<div id="alerts-panel" class="alerts-panel" hidden aria-label="알림 목록"></div>'
         '<main id="chat" class="chat">'
         '<div id="messages" class="messages" aria-live="polite"></div>'
         '<div id="empty" class="empty"><p class="hello">안녕하세요, ' + name + ' 님!</p>'
@@ -909,6 +972,38 @@ async def api_history(request: Request) -> Response:
     return _json({"ok": True, "user": _public_user(u), "messages": msgs, "count": len(msgs)})
 
 
+async def api_alerts_count(request: Request) -> Response:
+    u = _session_user(request)
+    if u is None:
+        return _error(401, "unauthorized", "로그인이 필요해요.")
+    return _json({"ok": True, "unread": notify.inbox_unread(u.name)})
+
+
+async def api_alerts(request: Request) -> Response:
+    u = _session_user(request)
+    if u is None:
+        return _error(401, "unauthorized", "로그인이 필요해요.")
+    alerts = []
+    for a in notify.inbox_list(u.name, include_read=True, limit=30):
+        body = (a.get("body") or "").strip()
+        alerts.append({
+            "title": a.get("title") or "",
+            "body": body[:200] + ("…" if len(body) > 200 else ""),
+            "url": a.get("url") or "",
+            "time": time.strftime("%m-%d %H:%M", time.localtime(a["ts"])),
+            "read": bool(a.get("read")),
+        })
+    return _json({"ok": True, "unread": notify.inbox_unread(u.name), "alerts": alerts})
+
+
+async def api_alerts_read(request: Request) -> Response:
+    u = _session_user(request)
+    if u is None:
+        return _error(401, "unauthorized", "로그인이 필요해요.")
+    notify.inbox_mark_read(u.name)
+    return _json({"ok": True, "unread": 0})
+
+
 async def api_message(request: Request) -> Response:
     u = _session_user(request)
     if u is None:
@@ -1000,4 +1095,7 @@ def register(mcp) -> None:
     mcp.custom_route("/api/chat/me", methods=["GET"])(api_me)
     mcp.custom_route("/api/chat/logout", methods=["POST"])(api_logout)
     mcp.custom_route("/api/chat/history", methods=["GET"])(api_history)
+    mcp.custom_route("/api/chat/alerts-count", methods=["GET"])(api_alerts_count)
+    mcp.custom_route("/api/chat/alerts", methods=["GET"])(api_alerts)
+    mcp.custom_route("/api/chat/alerts/read", methods=["POST"])(api_alerts_read)
     mcp.custom_route("/api/chat/message", methods=["POST", "DELETE"])(api_message)
