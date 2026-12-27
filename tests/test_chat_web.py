@@ -89,7 +89,7 @@ def test_chat_manifest_and_icon(data_dir, setting):
     assert sw.headers.get("service-worker-allowed") == "/chat"
     assert "fetch" in sw.text
     # 배너 CSS 수정이 옛 캐시에 갇히지 않도록: 캐시 버전 올림 + CSS/JS 네트워크 우선
-    assert "nas-ai-chat-v3" in sw.text
+    assert "nas-ai-chat-v4" in sw.text
     assert "networkFirst" in sw.text and "/chat/style.css" in sw.text
     js = c.get("/chat/app.js")
     assert "reg.update()" in js.text
@@ -338,3 +338,28 @@ def test_stored_session_hash_is_not_a_valid_cookie(data_dir, setting):
     c2 = _client()
     c2.cookies.set(chat_web.COOKIE, stored)
     assert c2.get("/api/chat/me").status_code == 401
+
+
+def test_chat_dark_ui_layout(data_dir, setting):
+    _setup(setting, data_dir)
+    c = _client()
+    assert c.post("/api/chat/login", json=OWNER_LOGIN).status_code == 200
+    page = c.get("/chat").text
+    # 상단: 이름·로그인 상태와 새 대화/알림/오늘
+    assert "로그인됨" in page and 'class="dot-on"' in page
+    for el in ('id="reset-btn"', 'id="alerts-btn"', 'id="today-btn"'):
+        assert el in page
+    assert "새 대화" in page and "오늘" in page
+    # 하단 탭바와 설정 패널(로그아웃·홈 화면 추가 유지)
+    for label in ("대화", "메모", "일정", "도움말", "설정"):
+        assert label in page
+    for el in ('id="tab-chat"', 'id="tab-memo"', 'id="tab-calendar"', 'id="help-btn"',
+               'id="tab-settings"', 'id="settings-panel"', 'id="logout-btn"', 'id="install-btn"'):
+        assert el in page
+    assert 'placeholder="말씀하세요..."' in page
+    css = c.get("/chat/style.css").text
+    assert "--bg:#111114" in css and ".tabbar" in css
+    js = c.get("/chat/app.js").text
+    assert "새 알림 있어?" in js and "오늘 일정 알려줘" in js and "내 메모 보여줘" in js
+    m = c.get("/chat/manifest.json").json()
+    assert m["background_color"] == "#111114" and m["theme_color"] == "#111114"

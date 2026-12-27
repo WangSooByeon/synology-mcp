@@ -240,78 +240,92 @@ ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role
 </svg>"""
 
 CSS = """
-:root{--bg:#f4f5fb;--card:#fff;--ink:#1c1f2a;--muted:#6b7280;--line:#e5e7f0;--brand:#6b4fe0;--brand-d:#4b3bd6;--user:#6b4fe0;--bot:#fff;--ok:#15803d;--err:#b91c1c;--radius:18px}
+:root{--bg:#111114;--card:#1b1b1f;--panel:#232329;--ink:#f2f2f5;--muted:#a1a1aa;--line:#33333b;--brand:#8b7bff;--brand-d:#6d5df0;--user:#1d1dc9;--bot:#1c1c20;--ok:#4ade80;--err:#fca5a5;--radius:18px}
 *{box-sizing:border-box}
 html,body{height:100%;margin:0}
 body{font-family:-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR",sans-serif;background:var(--bg);color:var(--ink);font-size:15px;line-height:1.5;-webkit-text-size-adjust:100%}
-button{font:inherit;cursor:pointer}
+button{font:inherit;cursor:pointer;color:inherit}
 input,textarea{font:inherit;color:inherit}
 .muted{color:var(--muted)}
-.logo{width:96px;height:96px;border-radius:24px;box-shadow:0 8px 24px rgba(75,59,214,.25)}
-.logo-sm{width:30px;height:30px;border-radius:12px}
+.logo{width:96px;height:96px;border-radius:24px;box-shadow:0 8px 24px rgba(0,0,0,.5)}
 /* ---- 로그인 ---- */
 .login-wrap{min-height:100%;display:flex;align-items:center;justify-content:center;padding:24px 18px calc(24px + env(safe-area-inset-bottom))}
-.login-card{width:100%;max-width:420px;background:var(--card);border-radius:24px;padding:28px 24px 22px;box-shadow:0 10px 34px rgba(28,31,42,.10);text-align:center}
-.login-card h1{margin:12px 0 2px;font-size:32px;letter-spacing:-.5px}
+.login-card{width:100%;max-width:420px;background:var(--card);border:1px solid var(--line);border-radius:24px;padding:28px 24px 22px;box-shadow:0 10px 34px rgba(0,0,0,.5);text-align:center}
+.login-card h1{margin:12px 0 2px;font-size:32px;letter-spacing:-.5px;color:var(--brand)}
 .login-card .sub{margin:0 0 20px}
 .login-card form{text-align:left;margin-top:14px}
 .login-card label{display:block;font-weight:700;font-size:16px;margin:0 0 4px}
-.login-card input{width:100%;padding:14px 14px;border:2px solid var(--line);border-radius:14px;font-size:18px;margin-bottom:14px;background:#fafbff}
-.login-card input:focus{outline:none;border-color:var(--brand);background:#fff}
-button.primary{width:100%;padding:15px;border:0;border-radius:14px;background:var(--brand);color:#fff;font-size:19px;font-weight:800}
-button.primary:active{background:var(--brand-d)}
-.error{background:#fef2f2;color:var(--err);border:1px solid #fecaca;padding:10px 12px;border-radius:12px;margin-bottom:12px;font-size:16px}
-.hint{margin:18px 0 0;font-size:15px;color:var(--muted);background:#f6f4ff;padding:12px;border-radius:14px;text-align:left}
+.login-card input{width:100%;padding:14px;border:2px solid var(--line);border-radius:14px;font-size:18px;margin-bottom:14px;background:#141417;color:var(--ink)}
+.login-card input:focus{outline:none;border-color:var(--brand)}
+button.primary{width:100%;padding:15px;border:0;border-radius:14px;background:#1d4ed8;color:#fff;font-size:19px;font-weight:800}
+button.primary:active{background:#1e40af}
+.error{background:#3b1616;color:var(--err);border:1px solid #7f1d1d;padding:10px 12px;border-radius:12px;margin-bottom:12px;font-size:16px}
+.hint{margin:18px 0 0;font-size:15px;color:var(--muted);background:var(--panel);padding:12px;border-radius:14px;text-align:left}
 details.token-login{margin-top:16px;font-size:16px;text-align:left}
 details.token-login summary{cursor:pointer;color:var(--muted);font-weight:700;padding:6px 0}
 details.token-login input{margin-bottom:10px}
-details.token-login button{padding:12px;border:0;border-radius:12px;background:#eef0f6;font-weight:700;width:100%}
+details.token-login button{padding:12px;border:0;border-radius:12px;background:var(--panel);color:var(--ink);font-weight:700;width:100%}
 /* ---- 채팅 ---- */
 .app{display:flex;flex-direction:column;height:100%;height:100dvh}
-.top{display:flex;align-items:center;gap:8px;padding:6px 10px;padding-top:calc(6px + env(safe-area-inset-top));background:var(--card);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
-.brand{display:flex;align-items:center;gap:9px;min-width:0;flex:1}
-.brand strong{display:inline;font-size:16px;line-height:1.15}
-.who{font-size:12px;display:inline;margin-left:6px;color:var(--muted);display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.top-actions{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
-.ghost{border:1px solid var(--line);background:#fff;border-radius:10px;padding:5px 8px;font-size:13px;font-weight:700;color:#374151}
-.ghost:active{background:#f1f2f8}
+.top{display:flex;align-items:flex-start;gap:8px;padding:8px 12px;padding-top:calc(8px + env(safe-area-inset-top));background:var(--bg);position:sticky;top:0;z-index:5}
+.brand{min-width:0;flex:1;padding-top:2px}
+.brand strong{display:block;font-size:21px;line-height:1.15;color:var(--brand)}
+.who{display:flex;align-items:center;gap:5px;font-size:12.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
+.who .dot-on{width:8px;height:8px;border-radius:50%;background:var(--ok);flex:0 0 auto}
+.top-actions{display:flex;gap:7px;align-items:center}
+.ghost{border:0;background:#3a3a41;border-radius:13px;padding:9px 13px;font-size:14px;font-weight:700;color:#fff}
+.ghost:active{background:#4a4a52}
+.ghost.icon{padding:9px 11px;display:inline-flex;align-items:center}
+.ghost svg{width:19px;height:19px}
+.ghost.today{background:#2a2118;color:#f5d9a8}
 .banner[hidden]{display:none!important}
-.banner{background:#eef2ff;border-bottom:1px solid #dbe1ff;padding:6px 10px;font-size:13px;display:flex;gap:10px;align-items:center;justify-content:space-between}
-.banner button{border:0;background:var(--brand);color:#fff;border-radius:11px;padding:9px 12px;font-weight:800;font-size:15px;white-space:nowrap}
+.banner{background:var(--panel);border-bottom:1px solid var(--line);padding:6px 10px;font-size:13px;display:flex;gap:10px;align-items:center;justify-content:space-between}
+.banner button{border:0;background:#1d4ed8;color:#fff;border-radius:11px;padding:9px 12px;font-weight:800;font-size:15px;white-space:nowrap}
 .banner .close{border:0;background:transparent;color:var(--muted);font-size:20px;padding:0 4px}
 .chat{flex:1;overflow-y:auto;padding:10px 10px 6px;-webkit-overflow-scrolling:touch}
-.messages{max-width:760px;margin:0 auto;display:flex;flex-direction:column;gap:8px}
-.msg{display:flex;flex-direction:column;max-width:88%}
+.messages{max-width:760px;margin:0 auto;display:flex;flex-direction:column;gap:10px}
+.msg{display:flex;flex-direction:column;max-width:92%}
 .msg.user{align-self:flex-end;align-items:flex-end}
-.msg.bot{align-self:flex-start;align-items:flex-start}
-.bubble{padding:9px 12px;border-radius:16px;font-size:15px;word-break:break-word;white-space:normal;box-shadow:0 1px 2px rgba(0,0,0,.05)}
-.msg.user .bubble{background:var(--user);color:#fff;border-bottom-right-radius:6px}
-.msg.bot .bubble{background:var(--bot);border:1px solid var(--line);border-bottom-left-radius:6px}
-.bubble a{color:var(--brand);word-break:break-all}
+.msg.bot{align-self:flex-start;align-items:flex-start;width:100%}
+.bubble{padding:12px 14px;border-radius:16px;font-size:15.5px;word-break:break-word;white-space:normal}
+.msg.user .bubble{background:var(--user);color:#fff;border-radius:22px}
+.msg.bot .bubble{background:var(--bot);border:1px solid var(--line);border-radius:16px;width:100%}
+.bubble a{color:#93c5fd;word-break:break-all}
 .msg.user .bubble a{color:#fff;text-decoration:underline}
-.bubble code{background:#f0f1f6;padding:1px 5px;border-radius:5px;font-size:13px}
-.bubble pre{background:#0f172a;color:#e2e8f0;padding:10px 12px;border-radius:12px;overflow-x:auto;font-size:13px}
+.bubble code{background:#2c2c33;padding:1px 5px;border-radius:5px;font-size:13px}
+.bubble pre{background:#0a0a0c;color:#e2e8f0;padding:10px 12px;border-radius:12px;overflow-x:auto;font-size:13px}
 .bubble p{margin:0 0 8px}.bubble p:last-child{margin-bottom:0}
 .tools{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}
-.tool{font-size:12.5px;background:#ece9ff;color:#4338ca;border-radius:999px;padding:3px 9px;font-weight:700}
+.tool{font-size:12.5px;background:#2c2c33;color:#c4b5fd;border-radius:999px;padding:3px 9px;font-weight:700}
 .meta{font-size:12px;color:var(--muted);margin-top:4px}
 .empty{max-width:560px;margin:8vh auto 0;text-align:center}
 .empty .hello{font-size:20px;font-weight:800;margin:0 0 4px}
 .empty p{margin:4px 0}
-.typing .bubble{display:inline-flex;gap:5px;align-items:center}
+.typing .bubble{display:inline-flex;gap:5px;align-items:center;width:auto}
 .dot{width:8px;height:8px;border-radius:50%;background:var(--brand);display:inline-block;animation:blink 1.2s infinite}
 .dot:nth-child(2){animation-delay:.2s}.dot:nth-child(3){animation-delay:.4s}
 @keyframes blink{0%,80%,100%{opacity:.25}40%{opacity:1}}
-.composer{background:var(--card);border-top:1px solid var(--line);padding:5px 8px calc(5px + env(safe-area-inset-bottom))}
-.quick{display:flex;gap:6px;overflow-x:auto;padding:1px 1px 5px;max-width:760px;margin:0 auto;-webkit-overflow-scrolling:touch}
-.quick button{flex:0 0 auto;border:1.5px solid #d9d3ff;background:#f7f5ff;color:#4338ca;border-radius:999px;padding:5px 10px;font-size:13px;font-weight:700;white-space:nowrap}
-.quick button:active{background:#ece7ff}
+.composer{background:var(--bg);padding:5px 8px 6px}
+.quick{display:flex;gap:7px;overflow-x:auto;padding:1px 1px 7px;max-width:760px;margin:0 auto;-webkit-overflow-scrolling:touch;scrollbar-width:none}
+.quick::-webkit-scrollbar{display:none}
+.quick button{flex:0 0 auto;border:0;background:#3a3a41;color:#fff;border-radius:999px;padding:9px 14px;font-size:14px;font-weight:700;white-space:nowrap}
+.quick button:active{background:#4a4a52}
 .input-row{display:flex;gap:8px;align-items:flex-end;max-width:760px;margin:0 auto}
-#input{flex:1;min-height:40px;max-height:110px;resize:none;padding:9px 11px;border:2px solid var(--line);border-radius:14px;font-size:16px;line-height:1.4;background:#fafbff}
-#input:focus{outline:none;border-color:var(--brand);background:#fff}
-.send{border:0;border-radius:14px;background:var(--brand);color:#fff;font-weight:800;font-size:15px;padding:0 14px;height:40px;min-width:60px}
+#input{flex:1;min-height:48px;max-height:110px;resize:none;padding:13px 15px;border:1.5px solid var(--line);border-radius:15px;font-size:16px;line-height:1.4;background:#1c1c20;color:var(--ink)}
+#input::placeholder{color:#8b8b94}
+#input:focus{outline:none;border-color:#55555f}
+.send{border:0;border-radius:15px;background:#1d4ed8;color:#fff;font-weight:800;font-size:16px;padding:0 18px;height:48px;min-width:76px}
+.send:active{background:#1e40af}
 .send:disabled{opacity:.5}
-.err-bubble{background:#fef2f2;border:1px solid #fecaca;color:var(--err);border-radius:16px;padding:10px 14px;font-size:16px}
+.err-bubble{background:#3b1616;border:1px solid #7f1d1d;color:var(--err);border-radius:16px;padding:10px 14px;font-size:16px;width:100%}
+.settings-panel[hidden]{display:none!important}
+.settings-panel{display:flex;gap:7px;max-width:760px;margin:0 auto;padding:0 1px 7px}
+.settings-panel .ghost{flex:1}
+.tabbar{display:flex;background:#17171a;border-top:1px solid var(--line);padding:6px 4px calc(6px + env(safe-area-inset-bottom))}
+.tab{flex:1;border:0;background:transparent;color:#d4d4d8;display:flex;flex-direction:column;align-items:center;gap:2px;padding:5px 0 3px;font-size:12px;font-weight:600;border-radius:12px}
+.tab svg{width:22px;height:22px}
+.tab.active{color:var(--brand)}
+.tab:active{background:#232329}
 @media (max-width:420px){.top-actions .label-long{display:none}}
 """
 
@@ -519,6 +533,21 @@ APP_JS = r"""(function () {
 
   var helpBtn = $('help-btn');
   if (helpBtn) helpBtn.addEventListener('click', function () { send('도움말'); });
+  var alertsBtn = $('alerts-btn');
+  if (alertsBtn) alertsBtn.addEventListener('click', function () { send('새 알림 있어?'); });
+  var todayBtn = $('today-btn');
+  if (todayBtn) todayBtn.addEventListener('click', function () { send('오늘 날씨랑 일정 알려줘'); });
+  var tabChat = $('tab-chat');
+  if (tabChat) tabChat.addEventListener('click', function () { scrollBottom(); input.focus(); });
+  var tabMemo = $('tab-memo');
+  if (tabMemo) tabMemo.addEventListener('click', function () { send('내 메모 보여줘'); });
+  var tabCalendar = $('tab-calendar');
+  if (tabCalendar) tabCalendar.addEventListener('click', function () { send('오늘 일정 알려줘'); });
+  var tabSettings = $('tab-settings');
+  var settingsPanel = $('settings-panel');
+  if (tabSettings && settingsPanel) tabSettings.addEventListener('click', function () {
+    settingsPanel.hidden = !settingsPanel.hidden;
+  });
   var resetBtn = $('reset-btn');
   if (resetBtn) resetBtn.addEventListener('click', function () {
     if (busy) return;
@@ -581,7 +610,7 @@ APP_JS = r"""(function () {
 })();
 """
 
-SW_JS = r"""const CACHE = 'nas-ai-chat-v3';
+SW_JS = r"""const CACHE = 'nas-ai-chat-v4';
 const SHELL = ['/chat/style.css', '/chat/app.js', '/chat/icon.svg', '/chat/manifest.json'];
 
 self.addEventListener('install', (e) => {
@@ -634,8 +663,8 @@ MANIFEST = {
     "scope": "/chat",
     "display": "standalone",
     "orientation": "portrait",
-    "background_color": "#f4f5fb",
-    "theme_color": "#6b4fe0",
+    "background_color": "#111114",
+    "theme_color": "#111114",
     "icons": [
         {"src": "/chat/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
         {"src": "/chat/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"},
@@ -648,14 +677,14 @@ PAGE_HEAD = """<!doctype html><html lang="ko"><head>
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>NAS AI</title>
 <meta name="description" content="우리 집 NAS AI 비서">
-<meta name="theme-color" content="#6b4fe0">
+<meta name="theme-color" content="#111114">
 <link rel="manifest" href="/chat/manifest.json">
 <link rel="icon" type="image/svg+xml" href="/chat/icon.svg">
 <link rel="apple-touch-icon" href="/chat/icon.svg">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="NAS AI">
-<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="stylesheet" href="/chat/style.css">
 </head>"""
 
@@ -685,20 +714,32 @@ def _login_html() -> str:
     )
 
 
+def _svg(path: str) -> str:
+    return ('<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" '
+            'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + path + '</svg>')
+
+
+_ICON_BELL = _svg('<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>')
+_ICON_CHAT = _svg('<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>')
+_ICON_MEMO = _svg('<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M16 13H8M16 17H8"/>')
+_ICON_CAL = _svg('<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>')
+_ICON_HELP = _svg('<circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3"/><path d="M12 17h.01"/>')
+_ICON_GEAR = _svg('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h0a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h0a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>')
+
+
 def _app_html(u: users.User) -> str:
-    who = html.escape(u.name) + (" · 주인" if u.name == users.OWNER else " 님")
+    who = html.escape(u.name) + (" (주인)" if u.name == users.OWNER else " 님") + " · 로그인됨"
     name = html.escape(u.name)
     return (
         PAGE_HEAD + '<body data-logged-in="1">'
         '<div class="app">'
         '<header class="top">'
-        '<div class="brand"><img src="/chat/icon.svg" class="logo-sm" alt=""><div>'
-        '<strong>NAS AI</strong><span class="who">' + who + '</span></div></div>'
+        '<div class="brand"><strong>NAS AI</strong>'
+        '<span class="who"><span class="dot-on"></span>' + who + '</span></div>'
         '<div class="top-actions">'
-        '<button id="install-btn" class="ghost" type="button" hidden>📲 홈 화면에 추가</button>'
-        '<button id="help-btn" class="ghost" type="button">❓ 도움말</button>'
-        '<button id="reset-btn" class="ghost" type="button">🆕 새 대화</button>'
-        '<button id="logout-btn" class="ghost" type="button">로그아웃</button>'
+        '<button id="reset-btn" class="ghost" type="button">새 대화</button>'
+        '<button id="alerts-btn" class="ghost icon" type="button" aria-label="새 알림">' + _ICON_BELL + '</button>'
+        '<button id="today-btn" class="ghost today" type="button">오늘</button>'
         '</div></header>'
         '<div id="install-banner" class="banner" hidden>'
         '<span>📲 홈 화면에 추가하면 앱처럼 바로 열려요.</span>'
@@ -711,10 +752,21 @@ def _app_html(u: users.User) -> str:
         '</main>'
         '<footer class="composer">'
         '<div id="quick" class="quick" aria-label="빠른 질문"></div>'
+        '<div id="settings-panel" class="settings-panel" hidden>'
+        '<button id="install-btn" class="ghost" type="button" hidden>📲 홈 화면에 추가</button>'
+        '<button id="logout-btn" class="ghost" type="button">로그아웃</button>'
+        '</div>'
         '<form id="chat-form" class="input-row">'
-        '<textarea id="input" rows="1" placeholder="메시지를 입력하세요" autocomplete="off" enterkeyhint="send"></textarea>'
+        '<textarea id="input" rows="1" placeholder="말씀하세요..." autocomplete="off" enterkeyhint="send"></textarea>'
         '<button id="send-btn" type="submit" class="send">보내기</button>'
-        '</form></footer></div>' + PAGE_FOOT
+        '</form></footer>'
+        '<nav class="tabbar" aria-label="주 메뉴">'
+        '<button id="tab-chat" class="tab active" type="button">' + _ICON_CHAT + '대화</button>'
+        '<button id="tab-memo" class="tab" type="button">' + _ICON_MEMO + '메모</button>'
+        '<button id="tab-calendar" class="tab" type="button">' + _ICON_CAL + '일정</button>'
+        '<button id="help-btn" class="tab" type="button">' + _ICON_HELP + '도움말</button>'
+        '<button id="tab-settings" class="tab" type="button">' + _ICON_GEAR + '설정</button>'
+        '</nav></div>' + PAGE_FOOT
     )
 
 
